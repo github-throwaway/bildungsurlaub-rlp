@@ -15,10 +15,14 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Scraper ausführen
         run: uv run scraper/scrape.py
+      - name: RV-Fit-Scraper ausführen
+        # eigene Quelle – ein Fehler dort soll das Bildungsurlaub-Update nicht blockieren
+        continue-on-error: true
+        run: uv run scraper/scrape_rvfit.py
       - name: Änderungen committen
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add docs/data/events.json scraper/geocache.json
+          git add docs/data/events.json scraper/geocache.json docs/data/rvfit.json scraper/rvfit_geocache.json
           git diff --cached --quiet || git commit -m "Veranstaltungsdaten aktualisieren"
           git push

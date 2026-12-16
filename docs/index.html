@@ -9,14 +9,14 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
   <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
-  <link rel="stylesheet" href="style.css?v=2">
+  <link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
   <header class="topbar">
     <h1>🎓 Bildungsurlaub-Finder <span class="rlp">RLP</span></h1>
     <p class="subtitle">Anerkannte Veranstaltungen nach dem Bildungsfreistellungsgesetz Rheinland-Pfalz
       — Daten: <a href="https://awv.rlp.de/suche/" target="_blank" rel="noopener">awv.rlp.de</a>
-      <span id="data-date"></span></p>
+      <span id="data-date"></span><span id="rv-src" hidden> · RV Fit: <a href="https://www.rv-fit.de/" target="_blank" rel="noopener">rv-fit.de</a> <span id="rv-date"></span></span></p>
   </header>
 
   <section class="filters" id="filters">
@@ -29,6 +29,11 @@
       <span class="spacer"></span>
       <span id="active-place" class="cat-chip cat-chip--place" hidden></span>
       <span id="active-cat" class="cat-chip" hidden></span>
+      <label class="rv-switch" title="RV-Fit-Trainingsorte der Deutschen Rentenversicherung einblenden">
+        <input type="checkbox" id="f-rv" role="switch">
+        <span class="rv-switch__track" aria-hidden="true"><span class="rv-switch__thumb"></span></span>
+        <span class="rv-switch__label">RV Fit</span>
+      </label>
       <button id="f-fav" class="fav-toggle" title="Nur gemerkte Veranstaltungen zeigen">★ <span id="f-fav-count">0</span></button>
       <span id="count" class="count"></span>
     </div>
@@ -73,6 +78,26 @@
             <option value="11-99">Mehr als 10 Tage</option>
           </select>
         </label>
+      </div>
+      <div class="filter-row filter-row--rv" id="rv-filters">
+        <span class="rv-filters__title" title="Kostenloses Präventionsprogramm der Deutschen Rentenversicherung – Freistellung durch den Arbeitgeber, kein Bildungsurlaub">💚 RV Fit</span>
+        <div class="chip-group" id="f-rv-art" title="Durchführungsart (Mehrfachauswahl)">
+          <button class="chip chip--rv" data-value="ambulant">Ambulant</button>
+          <button class="chip chip--rv" data-value="ganztaegig">Ganztägig ambulant</button>
+          <button class="chip chip--rv" data-value="stationaer">Stationär</button>
+          <button class="chip chip--rv" data-value="online">Online</button>
+        </div>
+        <label class="field">
+          <span>Phase</span>
+          <select id="f-rv-phase">
+            <option value="">Alle Phasen</option>
+            <option value="start">Startphase (3–5 Tage, freigestellt)</option>
+            <option value="training">Trainingsphase (berufsbegleitend)</option>
+          </select>
+        </label>
+        <label class="checkbox checkbox--rv"><input type="checkbox" id="f-rv-frei"> Nur mit freien Plätzen</label>
+        <label class="checkbox checkbox--rv"><input type="checkbox" id="f-rv-only"> Nur RV Fit (Bildungsurlaub ausblenden)</label>
+        <a class="rv-filters__src" href="https://www.rv-fit.de/" target="_blank" rel="noopener">rv-fit.de ↗</a>
       </div>
       <div class="filter-row filter-row--meta">
         <label class="checkbox"><input type="checkbox" id="f-typ" checked> Wiederholbare Veranstaltungen einbeziehen (Typenanerkennung)</label>
@@ -147,6 +172,7 @@
   <script src="taxonomy.js?v=2"></script>
   <script src="explore.js?v=2"></script>
   <script src="swipe.js?v=2"></script>
-  <script src="app.js?v=2"></script>
+  <script src="rvfit.js?v=1"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>

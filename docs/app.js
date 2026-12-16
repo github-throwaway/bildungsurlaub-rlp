@@ -4,6 +4,7 @@
 const PAGE_SIZE = 60;
 let DATA = null;          // { groups, categories, organizers, places, events }
 let filtered = [];        // aktuell gefilterte Events (inkl. Auswahl + Merkliste)
+let listItems = [];       // Inhalt von Liste/Karte: Events + ggf. RV-Fit-Angebote (rvfit.js)
 let mmEvents = [];        // Basis der Entdecken-Ansicht (ohne Themen-Auswahl)
 let shown = 0;            // Anzahl gerenderter Cards
 let map, cluster;
@@ -45,9 +46,12 @@ async function init() {
   computeCatBuckets();
 
   initMap();
+  rvInitMap();
   buildFilterOptions();
   restoreFromURL();
+  if (rvIsOn()) await rvEnsureLoaded().catch(() => { $("#f-rv").checked = false; });
   bindEvents();
+  rvBindEvents();
   bindVizSwitcher();
   updateFavCount();
   switchView(new URLSearchParams(location.search).get("view") || "mm");
@@ -181,6 +185,7 @@ function restoreFromURL() {
   if (p.get("sort")) $("#sort").value = p.get("sort");
   if (p.get("fav")) onlyFavs = true;
   if (p.get("ort")) placeFilter = p.get("ort");
+  rvRestoreFromURL(p);
   const region = p.get("region") || "";
   for (const chip of document.querySelectorAll("#f-region .chip")) {
     chip.classList.toggle("active", chip.dataset.value === region);
@@ -218,6 +223,7 @@ function syncURL(s) {
     if (sel.type === "group") p.set("grp", sel.gid);
     else { p.set("cat", sel.cid); if (sel.type === "bucket") p.set("bucket", sel.bid); if (sel.type === "rest") p.set("rest", "1"); }
   }
+  rvSyncURL(p);
   if (vizMode && vizMode !== VIZ_DEFAULT) p.set("viz", vizMode);
   const view = document.body.dataset.view;
   if (view && view !== "mm") p.set("view", view);
@@ -301,7 +307,38 @@ function applyFilters() {
   }[s.sort];
   filtered.sort(cmp);
 
-  $("#count").textContent = `${filtered.length} Treffer`;
+  // RV Fit (rvfit.js): eigene Filter + eigene Sortierschlüssel, dann mit den
+  // Events zu einer Liste zusammenführen
+  const r = rvApply(s, bounds);
+  const rvCmp = {
+    start: (a, b) => rvDateKey(a, today).localeCompare(rvDateKey(b, today)) || a.name.localeCompare(b.name, "de"),
+    tage: (a, b) => (b.startTage || 0) - (a.startTage || 0),
+    ort: (a, b) => a.ort.localeCompare(b.ort, "de"),
+    title: (a, b) => a.name.localeCompare(b.name, "de"),
+  }[s.sort];
+  rvFiltered.sort(rvCmp);
+  const buList = r.on && r.only ? [] : filtered;
+  if (!rvFiltered.length) listItems = buList;
+  else {
+    // sortiert zusammenführen (beide Teillisten sind bereits sortiert)
+    const keyBU = {
+      start: (e) => dateKey(e), tage: (e) => -(e.tage || 0), ort: (e) => e.ort, title: (e) => e.title,
+    }[s.sort];
+    const keyRV = {
+      start: (o) => rvDateKey(o, today), tage: (o) => -(o.startTage || 0), ort: (o) => o.ort, title: (o) => o.name,
+    }[s.sort];
+    const less = (a, b) => (typeof a === "number" ? a <= b : a.localeCompare(b, "de") <= 0);
+    listItems = [];
+    let i = 0, j = 0;
+    while (i < rvFiltered.length || j < buList.length) {
+      if (j >= buList.length || (i < rvFiltered.length && less(keyRV(rvFiltered[i]), keyBU(buList[j])))) listItems.push(rvFiltered[i++]);
+      else listItems.push(buList[j++]);
+    }
+  }
+
+  $("#count").textContent = r.on
+    ? `${buList.length} Treffer · ${rvFiltered.length} RV Fit`
+    : `${filtered.length} Treffer`;
   $("#f-fav").classList.toggle("active", onlyFavs);
 
   // Chip zeigt nur Auswahlen, die das Kategorie-Dropdown nicht selbst abbildet
@@ -338,7 +375,8 @@ function setPlaceFilter(key) {
   placeFilter = key;
   if (document.body.dataset.view !== "map") switchView("map");
   applyFilters();
-  const coords = DATA.places[key];
+  const rvo = RV && rvIsOn() ? RV.offers.find((o) => rvPlaceKey(o) === key && o.lat != null) : null;
+  const coords = DATA.places[key] || (rvo && [rvo.lat, rvo.lon]);
   if (coords) {
     // nach evtl. View-Wechsel (invalidateSize) den Ort mittig zeigen
     setTimeout(() => map.setView(coords, Math.max(map.getZoom() || 6, 11)), 70);
@@ -403,17 +441,17 @@ function cardHTML(e, idx) {
 function renderList(reset) {
   const list = $("#list");
   if (reset) { list.innerHTML = ""; shown = 0; }
-  if (!filtered.length) {
+  if (!listItems.length) {
     list.innerHTML = '<div class="empty">Keine Veranstaltungen gefunden.<br>Filter lockern oder zurücksetzen.</div>';
     $("#more").hidden = true;
     return;
   }
-  const next = filtered.slice(shown, shown + PAGE_SIZE);
-  const html = next.map((e) => cardHTML(e, DATA.events.indexOf(e))).join("");
+  const next = listItems.slice(shown, shown + PAGE_SIZE);
+  const html = next.map((e) => (e.isRv ? rvCardHTML(e) : cardHTML(e, DATA.events.indexOf(e)))).join("");
   list.insertAdjacentHTML("beforeend", html);
   shown += next.length;
-  $("#more").hidden = shown >= filtered.length;
-  $("#more").textContent = `Mehr anzeigen (${filtered.length - shown} weitere)`;
+  $("#more").hidden = shown >= listItems.length;
+  $("#more").textContent = `Mehr anzeigen (${listItems.length - shown} weitere)`;
 }
 
 /* ---------- Karte ---------- */
@@ -422,7 +460,8 @@ function renderMarkers() {
   cluster.clearLayers();
   markersByPlace = {};
   const byPlace = new Map();
-  for (const e of filtered) {
+  for (const e of listItems) {
+    if (e.isRv) continue;
     const key = `${e.ort}|${e.land}`;
     if (!DATA.places[key]) continue;
     if (!byPlace.has(key)) byPlace.set(key, []);
@@ -434,9 +473,11 @@ function renderMarkers() {
       title: `${ort} (${events.length})`,
     });
     marker.bindPopup(() => popupHTML(ort, land, events), { maxWidth: 320 });
+    marker.__cluster = cluster;
     markersByPlace[key] = marker;
     cluster.addLayer(marker);
   }
+  rvRenderMarkers();
 }
 
 function popupHTML(ort, land, events) {
@@ -453,7 +494,7 @@ function popupHTML(ort, land, events) {
 // Card mit gegebenem Index in der Liste hervorheben und (sofort) anspringen
 function highlightCardByIndex(idx) {
   let card = document.querySelector(`.card[data-idx="${idx}"]`);
-  while (!card && shown < filtered.length) { renderList(false); card = document.querySelector(`.card[data-idx="${idx}"]`); }
+  while (!card && shown < listItems.length) { renderList(false); card = document.querySelector(`.card[data-idx="${idx}"]`); }
   if (!card) return null;
   document.querySelectorAll(".card.highlight").forEach((c) => c.classList.remove("highlight"));
   card.classList.add("highlight");
@@ -471,7 +512,7 @@ function focusEventOnMap(e) {
     const marker = markersByPlace[key];
     if (marker) {
       map.setView(marker.getLatLng(), Math.max(map.getZoom() || 6, 11));
-      cluster.zoomToShowLayer(marker, () => marker.openPopup());
+      marker.__cluster.zoomToShowLayer(marker, () => marker.openPopup());
     } else {
       const c = DATA.places[key];
       if (c) map.setView(c, 11);
@@ -605,6 +646,7 @@ function bindEvents() {
     $("#sort").value = "start";
     document.querySelectorAll("#f-region .chip").forEach((c) =>
       c.classList.toggle("active", c.dataset.value === ""));
+    rvReset();
     sel = null;
     onlyFavs = false;
     placeFilter = null;
@@ -617,14 +659,14 @@ function bindEvents() {
   // Card-Klick -> Karte zum Ort
   $("#list").addEventListener("click", (ev) => {
     const card = ev.target.closest(".card");
-    if (!card || ev.target.closest("a") || ev.target.closest(".fav-btn") || ev.target.closest(".place-filter")) return;
+    if (!card || ev.target.closest("a") || ev.target.closest(".fav-btn") || ev.target.closest(".place-filter") || ev.target.closest("details")) return;
     const marker = markersByPlace[card.dataset.place];
     if (!marker) return;
     document.querySelectorAll(".card.highlight").forEach((c) => c.classList.remove("highlight"));
     card.classList.add("highlight");
     switchView("map");
     map.setView(marker.getLatLng(), Math.max(map.getZoom(), 9));
-    cluster.zoomToShowLayer(marker, () => marker.openPopup());
+    marker.__cluster.zoomToShowLayer(marker, () => marker.openPopup());
   });
 
   // Popup-Link -> Card in Liste anspringen
@@ -635,7 +677,8 @@ function bindEvents() {
     if (document.body.dataset.view === "map" && window.matchMedia("(max-width: 820px)").matches) {
       switchView("list");
     }
-    highlightCardByIndex(+link.dataset.goto);
+    const g = link.dataset.goto;
+    highlightCardByIndex(g.startsWith("rv-") ? g : +g);
   });
 
   $("#tab-mm").addEventListener("click", () => switchView("mm"));
