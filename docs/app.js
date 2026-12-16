@@ -49,7 +49,7 @@ async function init() {
   rvInitMap();
   buildFilterOptions();
   restoreFromURL();
-  if (rvIsOn()) await rvEnsureLoaded().catch(() => { $("#f-rv").checked = false; });
+  if (rvIsOn()) await rvEnsureLoaded().catch(() => rvSetSource("bu"));
   bindEvents();
   rvBindEvents();
   bindVizSwitcher();
@@ -336,9 +336,9 @@ function applyFilters() {
     }
   }
 
-  $("#count").textContent = r.on
-    ? `${buList.length} Treffer · ${rvFiltered.length} RV Fit`
-    : `${filtered.length} Treffer`;
+  $("#count").textContent = !r.on ? `${filtered.length} Treffer`
+    : r.only ? `${rvFiltered.length} RV Fit`
+    : `${buList.length} Treffer · ${rvFiltered.length} RV Fit`;
   $("#f-fav").classList.toggle("active", onlyFavs);
 
   // Chip zeigt nur Auswahlen, die das Kategorie-Dropdown nicht selbst abbildet

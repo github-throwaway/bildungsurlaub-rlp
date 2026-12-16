@@ -12,7 +12,7 @@ Alternatives Frontend für die [Bildungsurlaub-Suche des Landes Rheinland-Pfalz]
 - 🎛️ Filter: Region (RLP / anderes Bundesland / Ausland), Land, alle 43 offiziellen Kategorien (thematisch gruppiert), Veranstalter, Zeitraum, Dauer
 - 🔁 Berücksichtigt Typenanerkennungen (wiederholbare Veranstaltungen)
 - 🔗 Filter + Auswahl landen in der URL → Ansichten sind teilbar
-- 💚 **RV Fit** per Schalter zuschaltbar: alle Trainingsorte des kostenlosen Präventionsprogramms der Deutschen Rentenversicherung ([rv-fit.de](https://www.rv-fit.de/)) — eigene Farbe in Karte und Liste, eigene Filter (Durchführungsart ambulant / ganztägig ambulant / stationär / online, Start- oder Trainingsphase, nur freie Plätze, „nur RV Fit"); Suche, Region, Dauer, Kartenausschnitt und Merkliste gelten auch hier
+- 💚 **RV Fit** per Quellen-Schalter (🎓 Bildungsurlaub · Beides · 💚 RV Fit): alle Trainingsorte des kostenlosen Präventionsprogramms der Deutschen Rentenversicherung ([rv-fit.de](https://www.rv-fit.de/)) — eigene Farbe in Karte und Liste, eigene Filter (Durchführungsart ambulant / ganztägig ambulant / stationär / online, Start- oder Trainingsphase, nur freie Plätze); Suche, Region, Dauer, Kartenausschnitt und Merkliste gelten auch hier
 - 📱 Für Mobilgeräte optimiert (aufklappbare Filter, Bottom-Sheet, Karte/Liste als Tabs)
 
 ## Aufbau
@@ -21,9 +21,10 @@ Alternatives Frontend für die [Bildungsurlaub-Suche des Landes Rheinland-Pfalz]
 scraper/scrape.py     # holt + parst die Daten von awv.rlp.de, taggt die offiziellen
                       # Unterkategorien (1 Anfrage pro id_stichwort), geocodiert via Nominatim
 scraper/geocache.json # Geocoding-Cache (nur neue Orte werden angefragt)
-scraper/scrape_rvfit.py      # holt die RV-Fit-Trainingsorte von rv-fit.de (PLZ-Raster über DE,
-                             # je Phase + Durchführungsart), Bundesland per Reverse-Geocoding
-scraper/rvfit_geocache.json  # Reverse-Geocoding-Cache (Koordinaten → Bundesland)
+scraper/scrape_rvfit.py      # holt die RV-Fit-Trainingsorte von rv-fit.de (5 Suchen mit
+                             # 1000 km Umkreis ab Fulda + Detailseiten parallel), Bundesland
+                             # lokal per Punkt-in-Polygon
+scraper/bundeslaender.json   # Ländergrenzen dafür (isellsoap/deutschlandGeoJSON, diva-gis.org)
 docs/                 # statisches Frontend (GitHub-Pages-Root)
 docs/taxonomy.js      # Themen-Gruppen + Keyword-Unterthemen
 docs/explore.js       # die 5 Visualisierungen der Entdecken-Ansicht
@@ -38,7 +39,7 @@ Kein Build-Step, kein Backend — `docs/` ist direkt deploybar.
 
 ```sh
 uv run scraper/scrape.py
-uv run scraper/scrape_rvfit.py   # RV Fit (~15 Min.)
+uv run scraper/scrape_rvfit.py   # RV Fit (~4 Min.)
 ```
 
 Dauert dank Geocoding-Cache normalerweise nur Sekunden; beim allerersten Lauf ~25 Minuten (Nominatim-Rate-Limit: 1 Anfrage/Sekunde). Der GitHub-Actions-Workflow [update-data.yml](.github/workflows/update-data.yml) macht das automatisch jeden Montag.

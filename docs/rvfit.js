@@ -27,7 +27,16 @@ const rvId = (o) => `rv|${o.id}`;
 const rvPlaceKey = (o) => `${o.ort}|Deutschland`;
 const rvGeoKey = (o) => `rv:${o.lat},${o.lon}`;
 const rvLink = (o) => `https://www.rv-fit.de/SiteGlobals/Functions/Angebot/Angebot?angebotId=${encodeURIComponent(o.id)}`;
-const rvIsOn = () => $("#f-rv").checked;
+// Datenquelle: "bu" = nur Bildungsurlaub, "all" = beides, "rv" = nur RV Fit
+const rvSource = () => $("#f-src .active")?.dataset.value || "bu";
+const rvIsOn = () => rvSource() !== "bu";
+function rvSetSource(v) {
+  for (const b of document.querySelectorAll("#f-src button")) {
+    const on = b.dataset.value === v;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-checked", on);
+  }
+}
 const rvHasPlaces = (o) => !/keine/i.test(o.plaetze || "");
 
 async function rvEnsureLoaded() {
@@ -74,7 +83,7 @@ function rvGetState() {
     arten: [...document.querySelectorAll("#f-rv-art .chip.active")].map((c) => c.dataset.value),
     phase: $("#f-rv-phase").value,
     frei: $("#f-rv-frei").checked,
-    only: $("#f-rv-only").checked,
+    only: rvSource() === "rv",
   };
 }
 
@@ -101,6 +110,7 @@ function rvMatches(o, s, r, bounds) {
 function rvApply(s, bounds) {
   const r = rvGetState();
   document.body.classList.toggle("rv-on", r.on);
+  document.body.classList.toggle("rv-only", r.only);
   $("#rv-src").hidden = !r.on;
   rvFiltered = r.on && RV ? RV.offers.filter((o) => rvMatches(o, s, r, bounds)) : [];
   if (rvLegend) {
@@ -119,39 +129,39 @@ function rvDateKey(o, today) {
 function rvSyncURL(p) {
   const r = rvGetState();
   if (!r.on) return;
-  p.set("rv", "1");
+  p.set("src", rvSource());
   if (r.arten.length) p.set("rvart", r.arten.join(","));
   if (r.phase) p.set("rvphase", r.phase);
   if (r.frei) p.set("rvfrei", "1");
-  if (r.only) p.set("rvonly", "1");
 }
 
 function rvRestoreFromURL(p) {
-  $("#f-rv").checked = p.get("rv") === "1";
+  const src = p.get("src") || "bu";
+  rvSetSource(["bu", "all", "rv"].includes(src) ? src : "bu");
   const arten = (p.get("rvart") || "").split(",");
   for (const c of document.querySelectorAll("#f-rv-art .chip")) {
     c.classList.toggle("active", arten.includes(c.dataset.value));
   }
   $("#f-rv-phase").value = p.get("rvphase") || "";
   $("#f-rv-frei").checked = p.get("rvfrei") === "1";
-  $("#f-rv-only").checked = p.get("rvonly") === "1";
 }
 
 function rvReset() {
   document.querySelectorAll("#f-rv-art .chip").forEach((c) => c.classList.remove("active"));
   $("#f-rv-phase").value = "";
   $("#f-rv-frei").checked = false;
-  $("#f-rv-only").checked = false;
 }
 
 function rvBindEvents() {
-  $("#f-rv").addEventListener("change", async () => {
+  for (const btn of document.querySelectorAll("#f-src button")) btn.addEventListener("click", async () => {
+    if (btn.classList.contains("active")) return;
+    rvSetSource(btn.dataset.value);
     if (rvIsOn()) {
       document.body.classList.add("rv-loading");
       try { await rvEnsureLoaded(); }
       catch (err) {
         alert(`RV-Fit-Daten konnten nicht geladen werden: ${err}`);
-        $("#f-rv").checked = false;
+        rvSetSource("bu");
       }
       document.body.classList.remove("rv-loading");
       // Entdecken/Zufall zeigen nur Bildungsurlaub → zur Karte wechseln
@@ -162,7 +172,7 @@ function rvBindEvents() {
   for (const chip of document.querySelectorAll("#f-rv-art .chip")) {
     chip.addEventListener("click", () => { chip.classList.toggle("active"); applyFilters(); });
   }
-  for (const id of ["#f-rv-phase", "#f-rv-frei", "#f-rv-only"]) {
+  for (const id of ["#f-rv-phase", "#f-rv-frei"]) {
     $(id).addEventListener("change", applyFilters);
   }
 }
