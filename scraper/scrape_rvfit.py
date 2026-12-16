@@ -7,25 +7,31 @@
 # ///
 """Scraper für die RV-Fit-Trainingsorte der Deutschen Rentenversicherung.
 
-RV Fit ist das kostenlose Präventionsprogramm der DRV (www.rv-fit.de). Die
-Trainingsorte-Suche dort arbeitet nur mit PLZ + Umkreis (max. 150 km); wir
-fragen deshalb ein Raster von PLZ über ganz Deutschland ab – einmal je
-Kombination aus Phase (Start / Training) und Durchführungsart; Online-
-Angebote sind ortsunabhängig und werden nur einmal abgefragt –, sammeln
-so alle Angebote samt Art + Phase ein und holen anschließend die
-Detailseite jedes Angebots (Dauer, Termin-Hinweise, Kontakt).
+RV Fit ist das kostenlose Präventionsprogramm der DRV (www.rv-fit.de). Eine
+offizielle API gibt es nicht. Die Trainingsorte-Suche arbeitet mit PLZ +
+Umkreis; im Formular sind max. 150 km wählbar, der Server akzeptiert aber
+auch 1000 km. Von einer zentralen PLZ (Fulda) aus liefert damit eine
+Abfrage je Kombination aus Phase (Start / Training) und Durchführungsart
+alle Angebote Deutschlands – 5 Abfragen statt eines PLZ-Rasters.
+
+Dauer, Termin-Hinweise und Kontakt stehen nur auf der Detailseite jedes
+Angebots (keine Sammel-Schnittstelle). Der Server braucht je nicht gecachter
+Seite 1–6 s – auch für „304 Not Modified", ETags bringen also nichts –,
+deshalb werden die Detailseiten parallel geladen (RVFIT_WORKERS, Standard 16).
+Schlägt eine fehl, bleiben die Details aus dem vorigen rvfit.json erhalten.
 
 Das Bundesland jedes Ortes wird lokal per Punkt-in-Polygon aus den
 Ländergrenzen in bundeslaender.json bestimmt (kein externer Dienst nötig),
 damit der Regionsfilter (RLP / anderes Bundesland) auch für RV Fit
 funktioniert.
 
-Suche und Detailseiten werden parallel geladen (Laufzeit: wenige Minuten).
+Laufzeit: Suche ~10 s, Detailseiten ~4 Minuten.
 
 Ausführen mit:  uv run scraper/scrape_rvfit.py
 """
 
 import json
+import os
 import re
 import sys
 import threading
@@ -46,33 +52,22 @@ SEARCH_FIXED = {
     "pageLocale": "de",
     "phasen.GROUP": "1",
     "durchfuehrungsartId.GROUP": "1",
-    "umkreis": "150",
+    "plz": "36037",      # Fulda – ungefähr die Mitte Deutschlands
+    "umkreis": "1000",   # deckt von dort aus ganz Deutschland ab
     "umkreis.GROUP": "1",
 }
 USER_AGENT = "bildungsurlaub-rlp-frontend/1.0 (privates Open-Data-Projekt)"
 
 ROOT = Path(__file__).resolve().parent.parent
 STATES_PATH = Path(__file__).resolve().parent / "bundeslaender.json"
-SEARCH_WORKERS = 8
-DETAIL_WORKERS = 12
+DETAIL_WORKERS = int(os.environ.get("RVFIT_WORKERS", "16"))
 OUTPUT_PATH = ROOT / "docs" / "data" / "rvfit.json"
-
-# Raster aus PLZ, deren 150-km-Kreise ganz Deutschland abdecken
-GRID_PLZ = [
-    "24103", "25813", "20095", "28195", "26122", "18055", "17489", "10115",
-    "16816", "30159", "39104", "49074", "48143", "44135", "47051", "50667",
-    "34117", "37073", "04109", "01067", "03046", "99084", "08056", "55116",
-    "54290", "66111", "56068", "60311", "36037", "97070", "96047", "90402",
-    "93047", "94032", "70173", "79098", "78462", "88045", "86150", "80331",
-    "83022", "87435", "06108",
-]
 
 # Phase-IDs + erlaubte Durchführungsarten laut Suchformular
 PHASES = {"2": "start", "3": "training"}
+RV_LABEL = {"2": "Startphase", "3": "Trainingsphase"}
 ARTS = {"4": "ambulant", "5": "ganztaegig", "6": "online", "7": "stationaer"}
-COMBOS = [("2", "5"), ("2", "7"), ("3", "4")]
-# Online-Angebote sind ortsunabhängig (jede PLZ liefert dieselbe Liste) → einmal
-ONLINE_COMBOS = [("2", "6"), ("3", "6")]
+COMBOS = [("2", "5"), ("2", "6"), ("2", "7"), ("3", "4"), ("3", "6")]
 
 STATE_TO_REGION = {"Rheinland-Pfalz": "rlp"}
 
@@ -96,12 +91,12 @@ def session() -> requests.Session:
     return _local.s
 
 
-def get(url: str, params: dict | None = None) -> str:
+def get(url: str, params: dict | None = None) -> requests.Response:
     for attempt in range(4):
         try:
-            r = session().get(url, params=params, timeout=60)
+            r = session().get(url, params=params, timeout=120)
             r.raise_for_status()
-            return r.text
+            return r
         except requests.RequestException as exc:
             if attempt == 3:
                 raise
@@ -249,41 +244,53 @@ def state_of(states: list, lat: float, lon: float) -> str:
 
 def main() -> None:
     t0 = time.time()
-    queries = [(plz, ph, art) for plz in GRID_PLZ for ph, art in COMBOS]
-    queries += [(GRID_PLZ[0], ph, art) for ph, art in ONLINE_COMBOS]
 
-    def search(q: tuple) -> tuple[tuple, list[dict]]:
-        plz, phase, art = q
-        params = {**SEARCH_FIXED, "plz": plz, "phasen": phase, "durchfuehrungsartId": art}
-        return q, parse_search(get(SEARCH_URL, params))
+    # vorheriger Stand – Rückfall, falls eine Detailseite nicht lädt
+    prev: dict[str, dict] = {}
+    if OUTPUT_PATH.exists():
+        for o in json.loads(OUTPUT_PATH.read_text()).get("offers", []):
+            prev[o["id"]] = {"phasen": o.get("details", {}),
+                             **{k: o[k] for k in ("tel", "mail", "web") if o.get(k)}}
+
+    def search(combo: tuple) -> tuple[tuple, list[dict]]:
+        phase, art = combo
+        params = {**SEARCH_FIXED, "phasen": phase, "durchfuehrungsartId": art}
+        return combo, parse_search(get(SEARCH_URL, params).text)
 
     offers: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=SEARCH_WORKERS) as pool:
-        for n, ((plz, phase, art), results) in enumerate(pool.map(search, queries), 1):
+    with ThreadPoolExecutor(max_workers=len(COMBOS)) as pool:
+        for (phase, art), results in pool.map(search, COMBOS):
+            print(f"  Suche {RV_LABEL[phase]} / {ARTS[art]}: {len(results)}")
             for o in results:
                 cur = offers.setdefault(o["id"], {**o, "phasen": set(), "arten": set()})
                 cur["phasen"].add(PHASES[phase])
                 cur["arten"].add(ARTS[art])
-            if n % 20 == 0 or n == len(queries):
-                print(f"  Suche {n}/{len(queries)}: {len(offers)} Angebote ({time.time() - t0:.0f} s)")
+    print(f"{len(offers)} Angebote ({time.time() - t0:.0f} s)")
 
-    if len(offers) < 100:
-        sys.exit(f"Nur {len(offers)} Angebote gefunden – Seitenstruktur geändert? Abbruch.")
+    # Schutz, falls der Server den Umkreis künftig begrenzt oder sich die
+    # Seitenstruktur ändert: dann lieber die alten Daten behalten
+    if len(offers) < 100 or (prev and len(offers) < 0.8 * len(prev)):
+        sys.exit(f"Nur {len(offers)} Angebote gefunden (vorher {len(prev)}) – "
+                 "Umkreis begrenzt oder Seitenstruktur geändert? Abbruch, alte Daten bleiben.")
 
     print(f"Detailseiten für {len(offers)} Angebote …")
+    errors = []
 
     def load_detail(oid: str) -> tuple[str, dict]:
         try:
-            return oid, parse_detail(get(DETAIL_URL, {"angebotId": oid}))
+            return oid, parse_detail(get(DETAIL_URL, {"angebotId": oid}).text)
         except requests.RequestException as exc:
             print(f"  {oid}: {exc}", file=sys.stderr)
-            return oid, {"phasen": {}}
+            errors.append(oid)
+            return oid, prev.get(oid, {"phasen": {}})
 
     with ThreadPoolExecutor(max_workers=DETAIL_WORKERS) as pool:
         for i, (oid, det) in enumerate(pool.map(load_detail, sorted(offers)), 1):
             offers[oid]["detail"] = det
-            if i % 200 == 0:
+            if i % 400 == 0:
                 print(f"  {i}/{len(offers)} ({time.time() - t0:.0f} s)")
+    if errors:
+        print(f"  {len(errors)} Detailseiten fehlgeschlagen – vorige Details übernommen")
 
     states = load_states()
 
