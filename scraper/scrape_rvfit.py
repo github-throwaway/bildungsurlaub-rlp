@@ -12,7 +12,14 @@ offizielle API gibt es nicht. Die Trainingsorte-Suche arbeitet mit PLZ +
 Umkreis; im Formular sind max. 150 km wählbar, der Server akzeptiert aber
 auch 1000 km. Von einer zentralen PLZ (Fulda) aus liefert damit eine
 Abfrage je Kombination aus Phase (Start / Training) und Durchführungsart
-alle Angebote Deutschlands – 5 Abfragen statt eines PLZ-Rasters.
+alle Angebote Deutschlands.
+
+Je Kombination nutzen wir zwei Antworten derselben Suche:
+- showResultsForMap=true → JSON für die Karte: je Angebot Name, Adresse,
+  Telefon und Koordinaten (zuverlässig auch für Angebote, die die HTML-Liste
+  unter einer anderen Einrichtung gruppiert – dort stimmen Adresse und
+  Koordinaten dann nicht)
+- die HTML-Ergebnisliste → nur für „Freie Plätze" je Angebot
 
 Dauer, Termin-Hinweise und Kontakt stehen nur auf der Detailseite jedes
 Angebots (keine Sammel-Schnittstelle). Der Server braucht je nicht gecachter
@@ -73,7 +80,6 @@ STATE_TO_REGION = {"Rheinland-Pfalz": "rlp"}
 
 DATE_RE = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b")
 ID_RE = re.compile(r"angebotId=(\d+)")
-ADDR_RE = re.compile(r"^(?P<street>.*?),?\s*(?P<plz>\d{5})\s+(?P<ort>.+)$")
 
 
 def clean(text: str) -> str:
@@ -145,6 +151,31 @@ def parse_search(html: str) -> list[dict]:
                 "name": name, "addr": addr, "lat": lat, "lon": lon,
                 "plaetze": clean(m.group(1)) if m else "",
             })
+    return out
+
+
+def parse_map_json(text: str) -> list[dict]:
+    """Karten-JSON der Suche: [{latitude, longitude, link, title}, …];
+    title = "Name<br/>Straße<br/>[Zusatz<br/>]PLZ Ort<br/>Tel: …<br/>"."""
+    out = []
+    for e in json.loads(text):
+        m = ID_RE.search(e.get("link", ""))
+        if not m:
+            continue
+        lines = [clean(BeautifulSoup(l, "html.parser").get_text()) for l in re.split(r"<br\s*/?>", e.get("title", ""))]
+        lines = [l for l in lines if l]
+        name, rest = (lines[0], lines[1:]) if lines else ("", [])
+        tel = next((l[4:].strip() for l in rest if l.startswith("Tel:")), "")
+        rest = [l for l in rest if not l.startswith("Tel:")]
+        idx = next((i for i, l in enumerate(rest) if re.match(r"^\d{5}\s", l)), None)
+        if idx is not None:
+            plz, _, ort = rest[idx].partition(" ")
+            street = ", ".join(rest[:idx] + rest[idx + 1:])
+        else:
+            plz, ort, street = "", "", ", ".join(rest)
+        out.append({"id": m.group(1), "name": name, "strasse": street, "plz": plz,
+                    "ort": ort.strip(), "tel": tel,
+                    "lat": e.get("latitude"), "lon": e.get("longitude")})
     return out
 
 
@@ -252,19 +283,29 @@ def main() -> None:
             prev[o["id"]] = {"phasen": o.get("details", {}),
                              **{k: o[k] for k in ("tel", "mail", "web") if o.get(k)}}
 
-    def search(combo: tuple) -> tuple[tuple, list[dict]]:
-        phase, art = combo
+    def search(job: tuple) -> tuple[tuple, list[dict]]:
+        phase, art, as_map = job
         params = {**SEARCH_FIXED, "phasen": phase, "durchfuehrungsartId": art}
-        return combo, parse_search(get(SEARCH_URL, params).text)
+        if as_map:
+            params |= {"submit": "Suchen", "showResultsForMap": "true"}
+            return job, parse_map_json(get(SEARCH_URL, params).text)
+        return job, parse_search(get(SEARCH_URL, params).text)
 
     offers: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=len(COMBOS)) as pool:
-        for (phase, art), results in pool.map(search, COMBOS):
+    plaetze: dict[str, str] = {}
+    jobs = [(ph, art, as_map) for ph, art in COMBOS for as_map in (True, False)]
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        for (phase, art, as_map), results in pool.map(search, jobs):
+            if not as_map:
+                plaetze.update((o["id"], o["plaetze"]) for o in results)
+                continue
             print(f"  Suche {RV_LABEL[phase]} / {ARTS[art]}: {len(results)}")
             for o in results:
                 cur = offers.setdefault(o["id"], {**o, "phasen": set(), "arten": set()})
                 cur["phasen"].add(PHASES[phase])
                 cur["arten"].add(ARTS[art])
+    for oid, o in offers.items():
+        o["plaetze"] = plaetze.get(oid, "")
     print(f"{len(offers)} Angebote ({time.time() - t0:.0f} s)")
 
     # Schutz, falls der Server den Umkreis künftig begrenzt oder sich die
@@ -296,16 +337,14 @@ def main() -> None:
 
     out = []
     for oid, o in sorted(offers.items(), key=lambda kv: (kv[1]["name"], kv[0])):
-        m = ADDR_RE.match(o["addr"])
-        street, plz, ort = (m.group("street").strip(" ,"), m.group("plz"), m.group("ort").strip()) if m else (o["addr"], "", "")
         det = o["detail"]
         state = state_of(states, float(o["lat"]), float(o["lon"])) if o["lat"] and o["lon"] else ""
         item = {
             "id": oid,
             "name": o["name"],
-            "strasse": street,
-            "plz": plz,
-            "ort": ort,
+            "strasse": o["strasse"],
+            "plz": o["plz"],
+            "ort": o["ort"],
             "bundesland": state,
             "region": STATE_TO_REGION.get(state, "bundesland"),
             "lat": round(float(o["lat"]), 6) if o["lat"] else None,
@@ -317,8 +356,8 @@ def main() -> None:
             "termine": extract_dates(det.get("phasen", {})),
         }
         for k in ("tel", "mail", "web"):
-            if det.get(k):
-                item[k] = det[k]
+            if det.get(k) or (k == "tel" and o.get("tel")):
+                item[k] = det.get(k) or o["tel"]
         out.append(item)
 
     OUTPUT_PATH.write_text(json.dumps({
