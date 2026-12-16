@@ -23,6 +23,6 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add docs/data/events.json scraper/geocache.json docs/data/rvfit.json scraper/rvfit_geocache.json
+          git add docs/data/events.json scraper/geocache.json docs/data/rvfit.json
           git diff --cached --quiet || git commit -m "Veranstaltungsdaten aktualisieren"
           git push
