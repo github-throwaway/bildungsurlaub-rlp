@@ -12,7 +12,7 @@ Alternatives Frontend für die [Bildungsurlaub-Suche des Landes Rheinland-Pfalz]
 - 🎛️ Filter: Region (RLP / anderes Bundesland / Ausland), Land, alle 43 offiziellen Kategorien (thematisch gruppiert), Veranstalter, Zeitraum, Dauer
 - 🔁 Berücksichtigt Typenanerkennungen (wiederholbare Veranstaltungen)
 - 🔗 Filter + Auswahl landen in der URL → Ansichten sind teilbar
-- 💚 **RV Fit** per Schalter zuschaltbar: alle Trainingsorte des kostenlosen Präventionsprogramms der Deutschen Rentenversicherung ([rv-fit.de](https://www.rv-fit.de/)) — eigene Farbe in Karte und Liste, eigene Filter (Durchführungsart ambulant / ganztägig ambulant / stationär / online, Start- oder Trainingsphase, nur freie Plätze, „nur RV Fit"); Suche, Region, Dauer, Kartenausschnitt und Merkliste gelten auch hier
+- 💚 **RV Fit** per Quellen-Schalter (🎓 Bildungsurlaub · Beides · 💚 RV Fit): alle Trainingsorte des kostenlosen Präventionsprogramms der Deutschen Rentenversicherung ([rv-fit.de](https://www.rv-fit.de/)) — eigene Farbe in Karte und Liste, eigene Filter (Durchführungsart ambulant / ganztägig ambulant / stationär / online, Start- oder Trainingsphase, nur freie Plätze); Suche, Region, Dauer, Kartenausschnitt und Merkliste gelten auch hier
 - 📱 Für Mobilgeräte optimiert (aufklappbare Filter, Bottom-Sheet, Karte/Liste als Tabs)
 
 ## Aufbau

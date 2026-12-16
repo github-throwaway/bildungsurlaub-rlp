@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
   <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
-  <link rel="stylesheet" href="style.css?v=3">
+  <link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
   <header class="topbar">
@@ -29,11 +29,11 @@
       <span class="spacer"></span>
       <span id="active-place" class="cat-chip cat-chip--place" hidden></span>
       <span id="active-cat" class="cat-chip" hidden></span>
-      <label class="rv-switch" title="RV-Fit-Trainingsorte der Deutschen Rentenversicherung einblenden">
-        <input type="checkbox" id="f-rv" role="switch">
-        <span class="rv-switch__track" aria-hidden="true"><span class="rv-switch__thumb"></span></span>
-        <span class="rv-switch__label">RV Fit</span>
-      </label>
+      <div class="src-switch" id="f-src" role="radiogroup" aria-label="Datenquelle">
+        <button type="button" role="radio" data-value="bu" class="active" title="Nur Bildungsurlaub (awv.rlp.de)">🎓<span class="src-lbl"> Bildungsurlaub</span></button>
+        <button type="button" role="radio" data-value="all" title="Bildungsurlaub und RV Fit zusammen">Beides</button>
+        <button type="button" role="radio" data-value="rv" title="Nur RV-Fit-Trainingsorte der Deutschen Rentenversicherung">💚 RV Fit</button>
+      </div>
       <button id="f-fav" class="fav-toggle" title="Nur gemerkte Veranstaltungen zeigen">★ <span id="f-fav-count">0</span></button>
       <span id="count" class="count"></span>
     </div>
@@ -96,7 +96,6 @@
           </select>
         </label>
         <label class="checkbox checkbox--rv"><input type="checkbox" id="f-rv-frei"> Nur mit freien Plätzen</label>
-        <label class="checkbox checkbox--rv"><input type="checkbox" id="f-rv-only"> Nur RV Fit (Bildungsurlaub ausblenden)</label>
         <a class="rv-filters__src" href="https://www.rv-fit.de/" target="_blank" rel="noopener">rv-fit.de ↗</a>
       </div>
       <div class="filter-row filter-row--meta">
@@ -172,7 +171,7 @@
   <script src="taxonomy.js?v=2"></script>
   <script src="explore.js?v=2"></script>
   <script src="swipe.js?v=2"></script>
-  <script src="rvfit.js?v=1"></script>
-  <script src="app.js?v=3"></script>
+  <script src="rvfit.js?v=2"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>
