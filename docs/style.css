@@ -487,3 +487,101 @@ body[data-view="list"] .results { max-width: none; border-left: none; }
   #swipe-deck { height: min(440px, 50vh); }
   .sw-btn { width: 54px; height: 54px; font-size: 1.35rem; }
 }
+
+/* ---------- RV Fit (Deutsche Rentenversicherung) ----------
+   Eigene Farbe (Petrol/Grün), damit sich RV-Fit-Angebote in Karte und
+   Liste klar vom Bildungsurlaub (RLP-Rot / Blau) abheben. */
+:root {
+  --rv: #0a8a6a;
+  --rv-dark: #076b52;
+  --rv-bg: #e9f7f2;
+  --rv-border: #a9dcc9;
+}
+
+/* Schalter */
+.rv-switch {
+  display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 999px; padding: 5px 12px 5px 6px;
+  font-size: .82rem; color: var(--muted); background: var(--card); user-select: none;
+  white-space: nowrap;
+}
+.rv-switch:hover { border-color: var(--rv); color: var(--rv-dark); }
+.rv-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.rv-switch__track {
+  width: 34px; height: 20px; border-radius: 999px; background: #c9cfd6;
+  position: relative; transition: background .15s; flex: none;
+}
+.rv-switch__thumb {
+  position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s;
+}
+.rv-switch input:checked + .rv-switch__track { background: var(--rv); }
+.rv-switch input:checked + .rv-switch__track .rv-switch__thumb { transform: translateX(14px); }
+.rv-switch input:focus-visible + .rv-switch__track { outline: 2px solid var(--rv); outline-offset: 2px; }
+body.rv-on .rv-switch { background: var(--rv-bg); border-color: var(--rv-border); color: var(--rv-dark); font-weight: 600; }
+body.rv-loading .rv-switch { opacity: .6; cursor: progress; }
+
+/* RV-Fit-Filterzeile – nur sichtbar, wenn der Schalter an ist */
+.filter-row--rv {
+  display: none; align-items: center;
+  background: var(--rv-bg); border: 1px solid var(--rv-border); border-radius: var(--radius);
+  padding: 8px 12px; font-size: .85rem;
+}
+body.rv-on .filter-row--rv { display: flex; }
+.rv-filters__title { font-weight: 700; color: var(--rv-dark); cursor: help; }
+.rv-filters__src { margin-left: auto; color: var(--rv-dark); font-size: .8rem; }
+.filter-row--rv .field { flex-direction: row; align-items: center; gap: 6px; color: var(--rv-dark); }
+.chip--rv { background: #fff; }
+.chip--rv:hover { border-color: var(--rv); color: var(--rv-dark); }
+.chip--rv.active { background: var(--rv); border-color: var(--rv); color: #fff; }
+.checkbox--rv { color: var(--rv-dark); }
+.checkbox--rv input { accent-color: var(--rv); }
+body.rv-on .count { color: var(--text); }
+
+/* Cards */
+.card--rv { border-left: 4px solid var(--rv); background: linear-gradient(90deg, var(--rv-bg), #fff 160px); }
+.card--rv:hover { border-color: var(--rv); }
+.card--rv.highlight { border-color: var(--rv); outline-color: var(--rv); }
+.card--rv .org a { color: var(--rv-dark); }
+.rv-tag {
+  flex: none; background: var(--rv); color: #fff; font-size: .66rem; font-weight: 700;
+  letter-spacing: .03em; border-radius: 4px; padding: 2px 6px; margin-top: 1px; text-transform: uppercase;
+}
+.badge--rvort { background: #fff; border-color: var(--rv-border); color: var(--rv-dark); }
+.badge--ort.badge--rvort.place-filter:hover { background: var(--rv-bg); border-color: var(--rv); }
+.badge--rvart { background: var(--rv-bg); border-color: var(--rv-border); color: var(--rv-dark); }
+.badge--rvphase { background: #eef6ff; border-color: #c9dbff; color: #2456a8; }
+.badge--rvlaufend { background: #fff; border-color: var(--rv-border); color: var(--rv-dark); cursor: help; }
+.badge--plaetze-ok { background: #f0faf1; border-color: #c8e8cc; color: #1f7a33; }
+.badge--plaetze-few { background: #fff7e8; border-color: #f3dfae; color: #94660a; }
+.badge--plaetze-none { background: #fdecee; border-color: #f2c2c9; color: #a3122f; }
+.rv-hints { font-size: .8rem; color: var(--muted); margin: 0 0 6px; }
+.rv-hints summary { cursor: pointer; color: var(--rv-dark); }
+.rv-hints p { margin: 6px 0; white-space: normal; }
+
+/* Karte */
+.rv-marker {
+  background: var(--rv); border: 2px solid #fff; border-radius: 50%;
+  box-shadow: 0 1px 4px rgba(0,0,0,.4);
+  display: flex !important; align-items: center; justify-content: center;
+  color: #fff; font-size: 11px; font-weight: 700;
+}
+.rv-marker--online { background: #6b5bd6; }
+.marker-cluster.rv-cluster { background-color: rgba(10, 138, 106, .35); }
+.marker-cluster.rv-cluster div { background-color: rgba(10, 138, 106, .85); color: #fff; font-weight: 700; }
+.popup-place--rv { color: var(--rv-dark); }
+.map-legend {
+  background: rgba(255,255,255,.92); padding: 5px 9px; border-radius: 8px;
+  box-shadow: 0 1px 4px rgba(0,0,0,.2); font-size: .75rem; display: flex; gap: 10px;
+}
+.map-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.lg { width: 11px; height: 11px; border-radius: 50%; display: inline-block; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.2); }
+.lg--bu { background: linear-gradient(90deg, #3388ff 50%, var(--accent) 50%); }
+.lg--rv { background: var(--rv); }
+
+@media (max-width: 820px) {
+  .rv-switch__label { font-size: .8rem; }
+  .filter-row--rv { gap: 8px; }
+  .rv-filters__src { margin-left: 0; }
+}
+.leaflet-popup-content a[data-goto^="rv-"] { color: var(--rv-dark); }
