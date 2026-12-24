@@ -17,7 +17,13 @@ let svgModeReady = null;  // welcher Modus die SVG gerade besitzt
 
 /* ---------- gemeinsame Hierarchie ---------- */
 
+const exploreRootName = () => (rvSource() === "rv" ? "RV Fit" : "Alle Themen");
+
 function buildExploreTree() {
+  // Quellen-Schalter: nur RV Fit -> eigener Baum (Art -> Bundesland)
+  if (rvSource() === "rv") {
+    return { id: "root", kind: "root", name: "RV Fit", events: rvBase, children: rvTreeNodes("group") };
+  }
   const catEvents = {};
   for (const e of mmEvents) for (const c of e.cats) (catEvents[c] ??= []).push(e);
 
@@ -69,11 +75,12 @@ function buildExploreTree() {
       name: ginfo.name, events: [...groupSet], children: catNodes,
     });
   }
-  return { id: "root", kind: "root", name: "Alle Themen", events: mmEvents, children: groups };
+  if (rvBase.length) groups.push(rvTreeGroup()); // „Beides"
+  return { id: "root", kind: "root", name: "Alle Themen", events: [...mmEvents, ...rvBase], children: groups };
 }
 
 function nodeColor(d) {
-  return CAT_GROUPS[d.gid]?.color || "#64748b";
+  return d.color || CAT_GROUPS[d.gid]?.color || "#64748b";
 }
 const KIND_OPACITY = { group: 0.9, cat: 0.62, bucket: 0.4, rest: 0.28 };
 
@@ -408,7 +415,7 @@ function renderSunburstViz() {
     .attr("transform", (d) => labelTransform(d.current));
 
   let parent = root;
-  let centerText = "Alle Themen"; // dauerhafter Mitte-Text (Fokus), Hover überschreibt temporär
+  let centerText = exploreRootName(); // dauerhafter Mitte-Text (Fokus), Hover überschreibt temporär
   const center = g.append("circle")
     .datum(root)
     .attr("r", radius)
@@ -443,7 +450,7 @@ function renderSunburstViz() {
     }
     parent = p.parent || root;
     center.datum(parent);
-    centerText = p.data.id ? vizLabel(p.data) : "Alle Themen";
+    centerText = p.data.id ? vizLabel(p.data) : exploreRootName();
     setCenterLabel(centerText);
 
     root.each((d) => (d.target = {
@@ -504,7 +511,7 @@ function initTreeViz() {
 
 // Baum auf die im jeweiligen View aufgeklappten Knoten reduzieren
 function pruneTree(node, expanded) {
-  const copy = { ...node, name: vizLabel(node), kids: node.children || [] };
+  const copy = { ...node, rawName: node.name, name: vizLabel(node), kids: node.children || [] };
   copy.children = (node.kind === "root" || expanded.has(node.id)) && node.children
     ? node.children.map((c) => pruneTree(c, expanded))
     : null;
@@ -672,11 +679,10 @@ function radialGraph() {
       : node.kind === "group" ? 13 + Math.sqrt(n) * 0.22
       : node.kind === "cat" ? Math.min(15, 7 + Math.sqrt(n) * 0.45)
       : Math.min(11, 5 + Math.sqrt(n) * 0.5);
-    const name = node.kind === "root" ? "Alle Themen"
-      : node.kind === "group" ? CAT_GROUPS[node.gid].name : node.name;
+    const name = node.kind === "root" ? exploreRootName() : node.rawName;
     nodes.push({
       id: node.id, kind: node.kind, gid: node.gid, cid: node.cid, bid: node.bid,
-      name, icon: node.icon, events: node.events, count: n, r,
+      name, icon: node.kind === "group" ? node.icon : null, sel: node.sel, events: node.events, count: n, r,
       hasKids: !!(node.kids && node.kids.length),
       expanded: RADIAL.expanded.has(node.id),
       color: node.kind === "root" ? "#1c2430" : nodeColor(node),
@@ -766,9 +772,12 @@ function radialClick(d) {
     if (RADIAL.expanded.has(d.id)) {
       RADIAL.expanded.delete(d.id);
       for (const c of CAT_GROUPS[d.gid]?.cats || []) RADIAL.expanded.delete(`c:${c}`);
+      for (const id of RADIAL.expanded) if (id.startsWith(`${d.id}:`)) RADIAL.expanded.delete(id);
       hidePanel();
-    } else {
+    } else if (d.hasKids) {
       RADIAL.expanded.add(d.id);
+    } else {
+      vizSelect(d); // Gruppe ohne Unterpunkte (RV Fit: Online)
     }
     renderRadialViz();
     return;

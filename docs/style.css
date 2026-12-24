@@ -519,8 +519,7 @@ body.rv-only .field:has(#f-cat),
 body.rv-only .field:has(#f-org),
 body.rv-only .field:has(#f-von),
 body.rv-only .field:has(#f-bis),
-body.rv-only .checkbox:has(#f-typ),
-body.rv-only #active-cat { display: none; }
+body.rv-only .checkbox:has(#f-typ) { display: none; }
 
 /* RV-Fit-Filterzeile – nur sichtbar, wenn der Schalter an ist */
 .filter-row--rv {
@@ -588,3 +587,5 @@ body.rv-on .count { color: var(--text); }
 }
 .leaflet-popup-content a[data-goto^="rv-"] { color: var(--rv-dark); }
 body.rv-only .map-legend span:first-child { display: none; }
+.swipe-card--rv { border-top: 5px solid var(--rv); }
+.swipe-card--rv .sw-links a { color: var(--rv-dark); }

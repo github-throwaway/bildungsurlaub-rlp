@@ -7,6 +7,7 @@
 
 let RV = null;              // { generated, offers: [...] }
 let rvLoading = null;       // Promise während des Ladens
+let rvBase = [];            // Basis der Entdecken-Ansicht (ohne Auswahl + Merkliste)
 let rvFiltered = [];        // aktuell gefilterte RV-Fit-Angebote
 let rvCluster = null;       // eigener Cluster-Layer (eigene Farbe)
 let rvLegend = null;
@@ -18,6 +19,7 @@ const RV_ART = {
   online: "Online",
 };
 const RV_ART_ICON = { ambulant: "🏃", ganztaegig: "☀️", stationaer: "🛏️", online: "💻" };
+const RV_ART_COLOR = { ambulant: "#0a8a6a", ganztaegig: "#0e7490", stationaer: "#4d7c0f", online: "#6b5bd6" };
 const RV_PHASE = { start: "Startphase", training: "Trainingsphase", auffrischung: "Auffrischung" };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -91,7 +93,7 @@ function rvMatches(o, s, r, bounds) {
   if (placeFilter && rvPlaceKey(o) !== placeFilter) return false;
   if (s.region && o.region !== s.region) return false;
   if (s.land && s.land !== "Deutschland") return false;
-  if (s.org) return false; // Veranstalter-Filter bezieht sich auf Bildungsurlaub
+  if (s.org && !r.only) return false; // Veranstalter-Filter bezieht sich auf Bildungsurlaub
   if (s.tmin != null) {
     if (o.startTage == null || o.startTage < s.tmin || o.startTage > s.tmax) return false;
   }
@@ -103,8 +105,56 @@ function rvMatches(o, s, r, bounds) {
     const hay = `rv fit ${o.name} ${o.ort} ${o.plz} ${o.strasse} ${o.bundesland} ${o.arten.map((a) => RV_ART[a]).join(" ")}`.toLowerCase();
     for (const word of s.text.split(/\s+/)) if (!hay.includes(word)) return false;
   }
-  if (onlyFavs && !FAVS.has(rvId(o))) return false;
   return true;
+}
+
+// Auswahl aus der Entdecken-Ansicht: {type:"rv", art?, land?, label}
+function rvSelMatch(o) {
+  if (!sel) return true;
+  if (sel.type !== "rv") return false; // Bildungsurlaub-Thema gewählt
+  return (!sel.art || o.arten.includes(sel.art)) && (!sel.land || o.bundesland === sel.land);
+}
+
+function rvMakeSel(art, land) {
+  return { type: "rv", art, land, label: ["RV Fit", RV_ART[art], land].filter(Boolean).join(" · ") };
+}
+
+// Auswahl verwerfen, die zur gewählten Quelle nicht passt
+function rvDropForeignSel() {
+  const src = rvSource();
+  if (!sel || src === "all" || (src === "rv") === (sel.type === "rv")) return;
+  sel = null;
+  $("#f-cat").value = "";
+}
+
+/* Themenbaum für Entdecken: Durchführungsart -> Bundesland.
+   kind = Ebene der Durchführungsarten ("group" bei nur RV Fit, sonst "cat"
+   unterhalb der Gruppe „RV Fit"). */
+function rvTreeNodes(kind) {
+  const kidKind = kind === "group" ? "cat" : "bucket";
+  const bySize = (a, b) => b.events.length - a.events.length;
+  return Object.keys(RV_ART).map((art) => {
+    const evs = rvBase.filter((o) => o.arten.includes(art));
+    const lands = {};
+    // Online-Angebote sind ortsunabhängig -> nicht nach Bundesland aufteilen
+    if (art !== "online") for (const o of evs) (lands[o.bundesland || "Sonstige"] ??= []).push(o);
+    const base = { gid: "rv", color: RV_ART_COLOR[art] };
+    return {
+      ...base, id: `rv:${art}`, kind, icon: RV_ART_ICON[art], name: RV_ART[art], events: evs,
+      sel: rvMakeSel(art),
+      children: Object.entries(lands).map(([land, levs]) => ({
+        ...base, id: `rv:${art}:${land}`, kind: kidKind, icon: RV_ART_ICON[art], name: land,
+        events: levs, sel: rvMakeSel(art, land),
+      })).sort(bySize),
+    };
+  }).filter((n) => n.events.length).sort(bySize);
+}
+
+function rvTreeGroup() {
+  return {
+    id: "rv", kind: "group", gid: "rv", icon: "💚", color: "#0a8a6a", name: "RV Fit",
+    events: rvBase, sel: rvMakeSel(), children: rvTreeNodes("cat"),
+  };
 }
 
 function rvApply(s, bounds) {
@@ -112,7 +162,8 @@ function rvApply(s, bounds) {
   document.body.classList.toggle("rv-on", r.on);
   document.body.classList.toggle("rv-only", r.only);
   $("#rv-src").hidden = !r.on;
-  rvFiltered = r.on && RV ? RV.offers.filter((o) => rvMatches(o, s, r, bounds)) : [];
+  rvBase = r.on && RV ? RV.offers.filter((o) => rvMatches(o, s, r, bounds)) : [];
+  rvFiltered = rvBase.filter((o) => rvSelMatch(o) && (!onlyFavs || FAVS.has(rvId(o))));
   if (rvLegend) {
     if (r.on) rvLegend.addTo(map); else rvLegend.remove();
   }
@@ -133,6 +184,7 @@ function rvSyncURL(p) {
   if (r.arten.length) p.set("rvart", r.arten.join(","));
   if (r.phase) p.set("rvphase", r.phase);
   if (r.frei) p.set("rvfrei", "1");
+  if (sel?.type === "rv") p.set("rvsel", [sel.art, sel.land].filter(Boolean).join(":"));
 }
 
 function rvRestoreFromURL(p) {
@@ -164,9 +216,11 @@ function rvBindEvents() {
         rvSetSource("bu");
       }
       document.body.classList.remove("rv-loading");
-      // Entdecken/Zufall zeigen nur Bildungsurlaub → zur Karte wechseln
-      if (rvIsOn() && ["mm", "swipe"].includes(document.body.dataset.view)) switchView("map");
     }
+    // Auswahl, Panel und Drill-Pfad gehören zum Themenbaum der alten Quelle
+    rvDropForeignSel();
+    hidePanel();
+    vizPath = [];
     applyFilters();
   });
   for (const chip of document.querySelectorAll("#f-rv-art .chip")) {
@@ -223,6 +277,26 @@ function rvCardHTML(o) {
       <span class="kz" title="Angebots-ID auf rv-fit.de">#${esc(o.id)}</span>
     </div>
   </article>`;
+}
+
+/* ---------- Zufall ---------- */
+
+function rvSwipeHTML(o) {
+  return `
+    <div class="sw-badges">
+      <span class="rv-tag">RV Fit</span>
+      <span class="badge badge--rvort">📍 ${esc(o.ort)}${o.bundesland ? ", " + esc(o.bundesland) : ""}</span>
+      ${o.arten.map((a) => `<span class="badge badge--rvart">${RV_ART_ICON[a] || ""} ${RV_ART[a] || esc(a)}</span>`).join("")}
+      ${o.phasen.map((p) => rvPhaseBadge(o, p)).join("")}
+      ${o.plaetze ? `<span class="badge">${esc(o.plaetze)}</span>` : ""}
+    </div>
+    <h2>${esc(o.name)}</h2>
+    <div class="sw-org">${esc(o.strasse)}, ${esc(o.plz)} ${esc(o.ort)}</div>
+    <div class="sw-links">
+      ${o.web ? `<a href="${esc(o.web)}" target="_blank" rel="noopener">Website</a>` : ""}
+      ${o.mail ? `<a href="mailto:${esc(o.mail)}">E-Mail</a>` : ""}
+      <a href="${rvLink(o)}" target="_blank" rel="noopener">rv-fit.de ↗</a>
+    </div>`;
 }
 
 /* ---------- Karte ---------- */
