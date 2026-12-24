@@ -17,7 +17,7 @@ function shuffle(arr) {
 }
 
 function startSwipe() {
-  swipeQueue = shuffle(filtered);
+  swipeQueue = shuffle(listItems);
   swipePos = 0;
   swipeStale = false;
   renderSwipeDeck();
@@ -31,10 +31,17 @@ function ensureSwipe() {
 }
 
 function swipeCardEl(e, isTop) {
-  const org = DATA.organizers[e.org] || {};
   const el = document.createElement("article");
-  el.className = "swipe-card" + (isTop ? " top" : "");
-  el.innerHTML = `
+  el.className = "swipe-card" + (isTop ? " top" : "") + (e.isRv ? " swipe-card--rv" : "");
+  el.innerHTML = (e.isRv ? rvSwipeHTML(e) : buSwipeHTML(e)) + `
+    <div class="sw-stamp sw-stamp--like">★ Merken</div>
+    <div class="sw-stamp sw-stamp--nope">✕ Weiter</div>`;
+  return el;
+}
+
+function buSwipeHTML(e) {
+  const org = DATA.organizers[e.org] || {};
+  return `
     <div class="sw-badges">
       <span class="badge badge--ort">${flag(e.land)} ${e.ort}${e.land && e.land !== "Deutschland" ? ", " + e.land : ""}</span>
       <span class="badge badge--datum">📅 ${fmtDate(e.start)}${e.end ? " – " + fmtDate(e.end) : ""} · ${e.tage ?? "?"} Tage</span>
@@ -47,10 +54,7 @@ function swipeCardEl(e, isTop) {
       ${org.web ? `<a href="${org.web}" target="_blank" rel="noopener">Website</a>` : ""}
       ${org.mail ? `<a href="mailto:${org.mail}">E-Mail</a>` : ""}
       <a href="${awvLink(e.kz)}" target="_blank" rel="noopener">AWV-Eintrag ↗</a>
-    </div>
-    <div class="sw-stamp sw-stamp--like">★ Merken</div>
-    <div class="sw-stamp sw-stamp--nope">✕ Weiter</div>`;
-  return el;
+    </div>`;
 }
 
 function renderSwipeDeck() {
@@ -84,7 +88,7 @@ function renderSwipeDeck() {
 function swipeAdvance(liked) {
   const e = swipeQueue[swipePos];
   if (liked && e) {
-    const id = eventId(e);
+    const id = e.isRv ? rvId(e) : eventId(e);
     if (!FAVS.has(id)) toggleFav(id);
   }
   swipePos++;

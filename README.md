@@ -12,7 +12,7 @@ Alternatives Frontend für die [Bildungsurlaub-Suche des Landes Rheinland-Pfalz]
 - 🎛️ Filter: Region (RLP / anderes Bundesland / Ausland), Land, alle 43 offiziellen Kategorien (thematisch gruppiert), Veranstalter, Zeitraum, Dauer
 - 🔁 Berücksichtigt Typenanerkennungen (wiederholbare Veranstaltungen)
 - 🔗 Filter + Auswahl landen in der URL → Ansichten sind teilbar
-- 💚 **RV Fit** per Quellen-Schalter (🎓 Bildungsurlaub · Beides · 💚 RV Fit): alle Trainingsorte des kostenlosen Präventionsprogramms der Deutschen Rentenversicherung ([rv-fit.de](https://www.rv-fit.de/)) — eigene Farbe in Karte und Liste, eigene Filter (Durchführungsart ambulant / ganztägig ambulant / stationär / online, Start- oder Trainingsphase, nur freie Plätze); Suche, Region, Dauer, Kartenausschnitt und Merkliste gelten auch hier
+- 💚 **RV Fit** per Quellen-Schalter (🎓 Bildungsurlaub · Beides · 💚 RV Fit): alle Trainingsorte des kostenlosen Präventionsprogramms der Deutschen Rentenversicherung ([rv-fit.de](https://www.rv-fit.de/)) — eigene Farbe in Karte und Liste, eigene Filter (Durchführungsart ambulant / ganztägig ambulant / stationär / online, Start- oder Trainingsphase, nur freie Plätze); Suche, Region, Dauer, Kartenausschnitt und Merkliste gelten auch hier. Zufall und Entdecken folgen dem Schalter ebenfalls (RV Fit gegliedert nach Durchführungsart → Bundesland)
 - 📱 Für Mobilgeräte optimiert (aufklappbare Filter, Bottom-Sheet, Karte/Liste als Tabs)
 
 ## Aufbau
@@ -42,7 +42,7 @@ uv run scraper/scrape.py
 uv run scraper/scrape_rvfit.py   # RV Fit (~4 Min.)
 ```
 
-Dauert dank Geocoding-Cache normalerweise nur Sekunden; beim allerersten Lauf ~25 Minuten (Nominatim-Rate-Limit: 1 Anfrage/Sekunde). Der GitHub-Actions-Workflow [update-data.yml](.github/workflows/update-data.yml) macht das automatisch jeden Montag.
+Dauert dank Geocoding-Cache normalerweise nur Sekunden; beim allerersten Lauf ~25 Minuten (Nominatim-Rate-Limit: 1 Anfrage/Sekunde). Der GitHub-Actions-Workflow [update-data.yml](.github/workflows/update-data.yml) macht das automatisch jeden Tag.
 
 ## Lokal testen
 

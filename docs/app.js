@@ -203,7 +203,12 @@ function restoreFromURL() {
       sel = { type: "cat", cid: cat, label: catDisplayName(DATA.categories[cat].name) };
     }
   }
-  if (sel && sel.type !== "group") $("#f-cat").value = sel.cid;
+  if (p.has("rvsel")) {
+    const [art, land] = p.get("rvsel").split(":");
+    sel = rvMakeSel(RV_ART[art] ? art : undefined, land);
+  }
+  rvDropForeignSel();
+  if (sel?.cid) $("#f-cat").value = sel.cid;
 }
 
 function syncURL(s) {
@@ -221,7 +226,7 @@ function syncURL(s) {
   if (placeFilter) p.set("ort", placeFilter);
   if (sel) {
     if (sel.type === "group") p.set("grp", sel.gid);
-    else { p.set("cat", sel.cid); if (sel.type === "bucket") p.set("bucket", sel.bid); if (sel.type === "rest") p.set("rest", "1"); }
+    else if (sel.type !== "rv") { p.set("cat", sel.cid); if (sel.type === "bucket") p.set("bucket", sel.bid); if (sel.type === "rest") p.set("rest", "1"); }
   }
   rvSyncURL(p);
   if (vizMode && vizMode !== VIZ_DEFAULT) p.set("viz", vizMode);
@@ -269,6 +274,7 @@ function matchesBase(e, s, bounds) {
 // Themen-Auswahl (Gruppe / Kategorie / Unterthema / „Sonstige")
 function selMatch(e) {
   if (!sel) return true;
+  if (sel.type === "rv") return false;
   const langCat = sel.cid && LANG_ONLY_CATS.has(sel.cid);
   switch (sel.type) {
     case "group":  return e.cats.some((c) => GROUP_OF_CAT[c] === sel.gid);
@@ -363,7 +369,7 @@ function applyFilters() {
 
 function setSelection(newSel) {
   sel = newSel;
-  $("#f-cat").value = sel && sel.type !== "group" ? sel.cid : "";
+  $("#f-cat").value = sel?.cid || "";
   applyFilters();
 }
 
@@ -506,8 +512,8 @@ function highlightCardByIndex(idx) {
 // und die zugehörige Card in der (rechts sichtbaren) Liste hervorheben
 function focusEventOnMap(e) {
   switchView("map");
-  highlightCardByIndex(DATA.events.indexOf(e));
-  const key = `${e.ort}|${e.land}`;
+  highlightCardByIndex(e.isRv ? `rv-${e.id}` : DATA.events.indexOf(e));
+  const key = e.isRv ? rvGeoKey(e) : `${e.ort}|${e.land}`;
   setTimeout(() => {
     const marker = markersByPlace[key];
     if (marker) {
@@ -527,13 +533,13 @@ let panelNode = null;
 
 function showPanel(d) {
   panelNode = d;
-  const icon = { cat: CAT_GROUPS[d.gid]?.icon, group: d.icon, bucket: "🔎", rest: "📚" }[d.kind] || "📋";
+  const icon = { cat: CAT_GROUPS[d.gid]?.icon || d.icon, group: d.icon, bucket: "🔎", rest: "📚" }[d.kind] || "📋";
   $("#mm-panel-title").textContent = `${icon} ${d.name} (${d.events.length})`;
   const today = todayISO();
-  const dateKey = (e) => ((e.start || "") >= today ? `0${e.start}` : `1${e.typ_bis || "9999"}`);
+  const dateKey = (e) => e.isRv ? rvDateKey(e, today) : ((e.start || "") >= today ? `0${e.start}` : `1${e.typ_bis || "9999"}`);
   const evs = [...d.events].sort((a, b) => dateKey(a).localeCompare(dateKey(b)));
   const max = 50;
-  let html = evs.slice(0, max).map((e) => cardHTML(e, DATA.events.indexOf(e))).join("");
+  let html = evs.slice(0, max).map((e) => (e.isRv ? rvCardHTML(e) : cardHTML(e, DATA.events.indexOf(e)))).join("");
   if (evs.length > max) html += `<div class="empty">… ${evs.length - max} weitere – „In Liste öffnen" zeigt alle.</div>`;
   $("#mm-panel-list").innerHTML = html;
   $("#mm-panel-list").scrollTop = 0;
@@ -547,6 +553,7 @@ function hidePanel() {
 }
 
 function selFromNode(d) {
+  if (d.sel) return d.sel; // RV Fit
   switch (d.kind) {
     case "group":  return { type: "group", gid: d.gid, label: `${d.icon} ${d.name}` };
     case "cat":    return { type: "cat", cid: d.cid, label: d.name };

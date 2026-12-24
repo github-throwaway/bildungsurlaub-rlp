@@ -2,7 +2,7 @@ name: Veranstaltungsdaten aktualisieren
 
 on:
   schedule:
-    - cron: "0 4 * * 1" # montags 04:00 UTC
+    - cron: "17 3 * * *" # täglich 03:17 UTC
   workflow_dispatch:
 
 jobs:
