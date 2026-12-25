@@ -17,7 +17,9 @@ jobs:
         run: uv run scraper/scrape.py
       - name: RV-Fit-Scraper ausführen
         # eigene Quelle – ein Fehler dort soll das Bildungsurlaub-Update nicht blockieren
+        # (auch kein Hänger: Zeitlimit, normal sind ~5 Minuten)
         continue-on-error: true
+        timeout-minutes: 20
         run: uv run scraper/scrape_rvfit.py
       - name: Änderungen committen
         run: |

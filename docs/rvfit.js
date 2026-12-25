@@ -26,7 +26,8 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const rvId = (o) => `rv|${o.id}`;
-const rvPlaceKey = (o) => `${o.ort}|Deutschland`;
+// mit Koordinaten, weil es viele Ortsnamen mehrfach gibt (Erbach, Landau, …)
+const rvPlaceKey = (o) => `${o.ort}|Deutschland@${o.lat},${o.lon}`;
 const rvGeoKey = (o) => `rv:${o.lat},${o.lon}`;
 const rvLink = (o) => `https://www.rv-fit.de/SiteGlobals/Functions/Angebot/Angebot?angebotId=${encodeURIComponent(o.id)}`;
 // Datenquelle: "bu" = nur Bildungsurlaub, "all" = beides, "rv" = nur RV Fit
@@ -49,11 +50,13 @@ async function rvEnsureLoaded() {
       RV = data;
       for (const o of RV.offers) {
         o.isRv = true;
-        o.startTage = o.details?.start?.einheit === "Tage" ? o.details.start.dauer : null;
+        // Detailseiten beschreiben immer alle Phasen – nur zählen, was angeboten wird
+        o.startTage = o.phasen.includes("start") && o.details?.start?.einheit === "Tage" ? o.details.start.dauer : null;
       }
       $("#rv-date").textContent = `(Stand: ${fmtDate(RV.generated.slice(0, 10))})`;
       return RV;
-    });
+    })
+    .catch((err) => { rvLoading = null; throw err; }); // nächster Klick versucht es neu
   return rvLoading;
 }
 
@@ -90,7 +93,7 @@ function rvGetState() {
 }
 
 function rvMatches(o, s, r, bounds) {
-  if (placeFilter && rvPlaceKey(o) !== placeFilter) return false;
+  if (placeFilter && !placeMatches(o.ort, "Deutschland", [o.lat, o.lon])) return false;
   if (s.region && o.region !== s.region) return false;
   if (s.land && s.land !== "Deutschland") return false;
   if (s.org && !r.only) return false; // Veranstalter-Filter bezieht sich auf Bildungsurlaub
@@ -170,6 +173,22 @@ function rvApply(s, bounds) {
   return r;
 }
 
+const rvHasDate = (o, today) => (o.termine || []).some((d) => d >= today);
+
+// Angebote ohne Termin gleichmäßig zwischen die Veranstaltungen verteilen –
+// sonst stünden sie bei „Datum" alle vor oder alle hinter dem Bildungsurlaub
+function rvInterleave(dated, undated) {
+  if (!dated.length || !undated.length) return dated.concat(undated);
+  const out = [];
+  let j = 0;
+  dated.forEach((e, i) => {
+    out.push(e);
+    const until = Math.floor(((i + 1) * undated.length) / dated.length);
+    while (j < until) out.push(undated[j++]);
+  });
+  return out;
+}
+
 // Sortierschlüssel passend zu den Sortierungen der Liste.
 // RV Fit hat (meist) keine festen Termine: laufend buchbar → wie „heute".
 function rvDateKey(o, today) {
@@ -204,24 +223,57 @@ function rvReset() {
   $("#f-rv-frei").checked = false;
 }
 
+function rvLoadFailed(err) {
+  rvSetSource("bu");
+  rvDropForeignSel();
+  alert(`RV-Fit-Daten konnten nicht geladen werden: ${err}`);
+}
+
+async function rvChangeSource(src) {
+  rvSetSource(src);
+  if (rvIsOn()) {
+    document.body.classList.add("rv-loading");
+    try { await rvEnsureLoaded(); } catch (err) { rvLoadFailed(err); }
+    document.body.classList.remove("rv-loading");
+  }
+  // Auswahl, Panel und Drill-Pfad gehören zum Themenbaum der alten Quelle
+  rvDropForeignSel();
+  hidePanel();
+  vizPath = [];
+  applyFilters();
+}
+
+// Merkliste: enthält sie Einträge der ausgeblendeten Quelle, beide zeigen
+function rvSourceForFavs() {
+  const src = rvSource();
+  const hidden = [...FAVS].some((id) => id.startsWith("rv|") ? src === "bu" : src === "rv");
+  return hidden ? "all" : src;
+}
+
+// Erste Nummer aus Angaben wie "07231 / 13983 59", "0671 93-2226 / -2227"
+// oder "0711 / 49098-117 o. 0711 / 49098-217"; null, wenn keine enthalten ist
+function rvDialNumber(tel) {
+  let s = tel.split(/[,;]|\/\/|\boder\b|\bo\.|\bund\b|\bfax\b/i)[0].replace(/\(0\)/g, "");
+  // Schrägstrich trennt Vorwahl und Nummer – oder eine zweite Nummer/Durchwahl,
+  // wenn davor schon eine vollständige Nummer steht
+  const slash = s.indexOf("/");
+  if (slash > 0) {
+    const before = s.slice(0, slash).replace(/[^\d+]/g, "").replace(/^(\+|00)49/, "0");
+    if (before.length >= 7) s = s.slice(0, slash);
+  }
+  const num = s.replace(/[^\d+]/g, "");
+  return num.length >= 6 ? num : null;
+}
+
+function rvTelHTML(tel) {
+  const num = rvDialNumber(tel);
+  return num ? `<a href="tel:${esc(num)}">${esc(tel)}</a>` : /\d/.test(tel) ? esc(tel) : "";
+}
+
 function rvBindEvents() {
-  for (const btn of document.querySelectorAll("#f-src button")) btn.addEventListener("click", async () => {
-    if (btn.classList.contains("active")) return;
-    rvSetSource(btn.dataset.value);
-    if (rvIsOn()) {
-      document.body.classList.add("rv-loading");
-      try { await rvEnsureLoaded(); }
-      catch (err) {
-        alert(`RV-Fit-Daten konnten nicht geladen werden: ${err}`);
-        rvSetSource("bu");
-      }
-      document.body.classList.remove("rv-loading");
-    }
-    // Auswahl, Panel und Drill-Pfad gehören zum Themenbaum der alten Quelle
-    rvDropForeignSel();
-    hidePanel();
-    vizPath = [];
-    applyFilters();
+  for (const btn of document.querySelectorAll("#f-src button")) btn.addEventListener("click", () => {
+    favPrevSource = null; // bewusst gewählt – nach der Merkliste nicht zurückstellen
+    if (!btn.classList.contains("active")) rvChangeSource(btn.dataset.value);
   });
   for (const chip of document.querySelectorAll("#f-rv-art .chip")) {
     chip.addEventListener("click", () => { chip.classList.toggle("active"); applyFilters(); });
@@ -254,7 +306,7 @@ function rvCardHTML(o) {
   const links = [
     o.web ? `<a href="${esc(o.web)}" target="_blank" rel="noopener">Website</a>` : "",
     o.mail ? `<a href="mailto:${esc(o.mail)}">E-Mail</a>` : "",
-    o.tel ? `<a href="tel:${esc(o.tel.split("/")[0].replace(/[^\d+]/g, ""))}">${esc(o.tel)}</a>` : "",
+    o.tel ? rvTelHTML(o.tel) : "",
     `<a href="${rvLink(o)}" target="_blank" rel="noopener" class="awv-link" title="Angebot auf rv-fit.de öffnen">rv-fit.de ↗</a>`,
   ].filter(Boolean).join(" ");
   const freeCls = rvHasPlaces(o) ? (/1\s*-\s*3/.test(o.plaetze) ? "few" : "ok") : "none";

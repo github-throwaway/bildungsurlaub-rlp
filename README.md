@@ -23,8 +23,9 @@ scraper/scrape.py     # holt + parst die Daten von awv.rlp.de, taggt die offizie
 scraper/geocache.json # Geocoding-Cache (nur neue Orte werden angefragt)
 scraper/scrape_rvfit.py      # holt die RV-Fit-Trainingsorte von rv-fit.de (5 Suchen mit
                              # 1000 km Umkreis ab Fulda + Detailseiten parallel), Bundesland
-                             # lokal per Punkt-in-Polygon
-scraper/bundeslaender.json   # Ländergrenzen dafür (isellsoap/deutschlandGeoJSON, diva-gis.org)
+                             # lokal über die PLZ
+scraper/plz_bundesland.json  # PLZ-Bereiche → Bundesland (GeoNames, CC BY 4.0)
+scraper/bundeslaender.json   # Ländergrenzen als Rückfall (isellsoap/deutschlandGeoJSON, diva-gis.org)
 docs/                 # statisches Frontend (GitHub-Pages-Root)
 docs/taxonomy.js      # Themen-Gruppen + Keyword-Unterthemen
 docs/explore.js       # die 5 Visualisierungen der Entdecken-Ansicht

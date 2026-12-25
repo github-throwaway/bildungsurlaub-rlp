@@ -11,7 +11,9 @@ let map, cluster;
 let markersByPlace = {};  // "Ort|Land" -> Marker
 let sel = null;           // Themen-Auswahl: {type:"group"|"cat"|"bucket"|"rest", gid?, cid?, bid?, label}
 let onlyFavs = false;     // Merkliste-Filter aktiv
-let placeFilter = null;   // "Ort|Land" – nur Veranstaltungen dieses Ortes
+let placeFilter = null;   // "Ort|Land" oder "Ort|Land@lat,lon" – nur Angebote dieses Ortes
+let placeAnchor = null;   // [lat, lon] dazu, trennt gleichnamige Orte
+let favPrevSource = null; // Quelle vor dem Öffnen der Merkliste (siehe rvSourceForFavs)
 const FAVS = new Set(JSON.parse(localStorage.getItem("favs") || "[]"));
 const CAT_SHOWN_BUCKETS = {}; // cid -> Set(bid) mit >=3 Events (für „Sonstige"-Filter)
 
@@ -49,7 +51,7 @@ async function init() {
   rvInitMap();
   buildFilterOptions();
   restoreFromURL();
-  if (rvIsOn()) await rvEnsureLoaded().catch(() => rvSetSource("bu"));
+  if (rvIsOn()) await rvEnsureLoaded().catch(rvLoadFailed);
   bindEvents();
   rvBindEvents();
   bindVizSwitcher();
@@ -184,7 +186,7 @@ function restoreFromURL() {
   if (p.get("typ") === "0") $("#f-typ").checked = false;
   if (p.get("sort")) $("#sort").value = p.get("sort");
   if (p.get("fav")) onlyFavs = true;
-  if (p.get("ort")) placeFilter = p.get("ort");
+  if (p.get("ort")) usePlace(p.get("ort"));
   rvRestoreFromURL(p);
   const region = p.get("region") || "";
   for (const chip of document.querySelectorAll("#f-region .chip")) {
@@ -238,8 +240,22 @@ function syncURL(s) {
 
 /* ---------- Filtern + Sortieren ---------- */
 
+function usePlace(key) {
+  placeFilter = key;
+  const at = key ? key.indexOf("@") : -1;
+  placeAnchor = !key ? null : at < 0 ? DATA.places[key] || null : key.slice(at + 1).split(",").map(Number);
+}
+
+// Gleicher Name und Land, und – soweit Koordinaten bekannt – höchstens 40 km
+// auseinander (reicht für Großstädte, trennt gleichnamige Orte)
+function placeMatches(ort, land, coords) {
+  if (placeFilter.split("@")[0] !== `${ort}|${land}`) return false;
+  if (!placeAnchor || !coords || coords[0] == null) return true;
+  return map.distance(placeAnchor, coords) <= 40000;
+}
+
 function matchesBase(e, s, bounds) {
-  if (placeFilter && `${e.ort}|${e.land}` !== placeFilter) return false;
+  if (placeFilter && !placeMatches(e.ort, e.land, DATA.places[`${e.ort}|${e.land}`])) return false;
   if (s.region && e.region !== s.region) return false;
   if (s.land && e.land !== s.land) return false;
   if (s.org && (DATA.organizers[e.org]?.name || "") !== s.org) return false;
@@ -324,6 +340,9 @@ function applyFilters() {
   }[s.sort];
   rvFiltered.sort(rvCmp);
   const buList = r.on && r.only ? [] : filtered;
+  // Bei „Datum" nur RV-Fit-Angebote mit Termin einsortieren, den Rest verteilen
+  const byDate = s.sort === "start";
+  const rvSorted = byDate ? rvFiltered.filter((o) => rvHasDate(o, today)) : rvFiltered;
   if (!rvFiltered.length) listItems = buList;
   else {
     // sortiert zusammenführen (beide Teillisten sind bereits sortiert)
@@ -336,10 +355,11 @@ function applyFilters() {
     const less = (a, b) => (typeof a === "number" ? a <= b : a.localeCompare(b, "de") <= 0);
     listItems = [];
     let i = 0, j = 0;
-    while (i < rvFiltered.length || j < buList.length) {
-      if (j >= buList.length || (i < rvFiltered.length && less(keyRV(rvFiltered[i]), keyBU(buList[j])))) listItems.push(rvFiltered[i++]);
+    while (i < rvSorted.length || j < buList.length) {
+      if (j >= buList.length || (i < rvSorted.length && less(keyRV(rvSorted[i]), keyBU(buList[j])))) listItems.push(rvSorted[i++]);
       else listItems.push(buList[j++]);
     }
+    if (byDate) listItems = rvInterleave(listItems, rvFiltered.filter((o) => !rvHasDate(o, today)));
   }
 
   $("#count").textContent = !r.on ? `${filtered.length} Treffer`
@@ -378,11 +398,10 @@ function clearSel() {
 }
 
 function setPlaceFilter(key) {
-  placeFilter = key;
+  usePlace(key);
   if (document.body.dataset.view !== "map") switchView("map");
   applyFilters();
-  const rvo = RV && rvIsOn() ? RV.offers.find((o) => rvPlaceKey(o) === key && o.lat != null) : null;
-  const coords = DATA.places[key] || (rvo && [rvo.lat, rvo.lon]);
+  const coords = placeAnchor;
   if (coords) {
     // nach evtl. View-Wechsel (invalidateSize) den Ort mittig zeigen
     setTimeout(() => map.setView(coords, Math.max(map.getZoom() || 6, 11)), 70);
@@ -613,7 +632,11 @@ function bindEvents() {
     onlyFavs = !onlyFavs;
     // Aus der Entdecken-Ansicht zur Liste/Karte wechseln, damit die Merkliste sichtbar wird
     if (onlyFavs && document.body.dataset.view === "mm") switchView("map");
-    applyFilters();
+    // Gemerktes aus beiden Quellen zeigen, danach zur vorigen Quelle zurück
+    const src = onlyFavs ? rvSourceForFavs() : favPrevSource || rvSource();
+    favPrevSource = onlyFavs && src !== rvSource() ? rvSource() : null;
+    if (src !== rvSource()) rvChangeSource(src);
+    else applyFilters();
   });
 
   // Stern (Merken) – delegiert, funktioniert in Liste und Panel
@@ -635,7 +658,7 @@ function bindEvents() {
   });
 
   $("#active-place").addEventListener("click", () => {
-    placeFilter = null;
+    usePlace(null);
     applyFilters();
   });
 
@@ -656,7 +679,7 @@ function bindEvents() {
     rvReset();
     sel = null;
     onlyFavs = false;
-    placeFilter = null;
+    usePlace(null);
     applyFilters();
   });
 
