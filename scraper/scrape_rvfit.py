@@ -27,9 +27,9 @@ Seite 1–6 s – auch für „304 Not Modified", ETags bringen also nichts –,
 deshalb werden die Detailseiten parallel geladen (RVFIT_WORKERS, Standard 16).
 Schlägt eine fehl, bleiben die Details aus dem vorigen rvfit.json erhalten.
 
-Das Bundesland jedes Ortes wird lokal per Punkt-in-Polygon aus den
-Ländergrenzen in bundeslaender.json bestimmt (kein externer Dienst nötig),
-damit der Regionsfilter (RLP / anderes Bundesland) auch für RV Fit
+Das Bundesland jedes Ortes wird lokal über die PLZ bestimmt
+(plz_bundesland.json); bei unbekannter oder mehrdeutiger PLZ per
+Punkt-in-Polygon aus den groben Ländergrenzen in bundeslaender.json, damit der Regionsfilter (RLP / anderes Bundesland) auch für RV Fit
 funktioniert.
 
 Laufzeit: Suche ~10 s, Detailseiten ~4 Minuten.
@@ -43,6 +43,7 @@ import re
 import sys
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -66,6 +67,7 @@ SEARCH_FIXED = {
 USER_AGENT = "bildungsurlaub-rlp-frontend/1.0 (privates Open-Data-Projekt)"
 
 ROOT = Path(__file__).resolve().parent.parent
+PLZ_PATH = Path(__file__).resolve().parent / "plz_bundesland.json"
 STATES_PATH = Path(__file__).resolve().parent / "bundeslaender.json"
 DETAIL_WORKERS = int(os.environ.get("RVFIT_WORKERS", "16"))
 OUTPUT_PATH = ROOT / "docs" / "data" / "rvfit.json"
@@ -78,7 +80,12 @@ COMBOS = [("2", "5"), ("2", "6"), ("2", "7"), ("3", "4"), ("3", "6")]
 
 STATE_TO_REGION = {"Rheinland-Pfalz": "rlp"}
 
-DATE_RE = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b")
+# Starttermin am Zeilenanfang: "05.01.2026", "Gruppe 2027.01: 14.01.2027 - …",
+# "12.01. - 16.01.2027" (Jahr dann aus dem Enddatum)
+TERMIN_RE = re.compile(
+    r"^(?:Gruppe[^:]*:\s*|[*•-]\s*)?(\d{1,2})\.(\d{1,2})\.\s*(20\d{2})?"
+    r"(?:\s*(?:-|–|bis)\s*\d{1,2}\.(\d{1,2})\.\s*(20\d{2}))?")
+BELEGT_RE = re.compile(r"voll belegt|ausgebucht|keine freien", re.I)
 ID_RE = re.compile(r"angebotId=(\d+)")
 
 
@@ -100,8 +107,10 @@ def session() -> requests.Session:
 def get(url: str, params: dict | None = None) -> requests.Response:
     for attempt in range(4):
         try:
-            r = session().get(url, params=params, timeout=120)
+            r = session().get(url, params=params, timeout=60)
             r.raise_for_status()
+            if "maintenance" in r.url:  # Umleitung auf die Wartungsseite (Status 200)
+                sys.exit("rv-fit.de ist wegen Wartung nicht erreichbar – Abbruch, alte Daten bleiben.")
             return r
         except requests.RequestException as exc:
             if attempt == 3:
@@ -199,6 +208,8 @@ def parse_detail(html: str) -> dict:
                 txt = el.get_text()
                 lines = [clean(l) for l in txt.split("\n") if clean(l)]
                 current["text"].extend(lines)
+        # aus dem vollen Text, bevor die Hinweise gekürzt werden
+        d["termine"] = extract_dates([l for ph in d["phasen"].values() for l in ph["text"]])
         for key, ph in d["phasen"].items():
             info = {}
             rest = []
@@ -229,13 +240,31 @@ def parse_detail(html: str) -> dict:
     return d
 
 
-def extract_dates(phasen: dict) -> list[str]:
-    """Konkrete Termine (TT.MM.JJJJ) aus den Freitext-Hinweisen der Startphase."""
-    txt = " ".join(p.get("hinweis", "") for p in phasen.values())
+def extract_dates(lines: list[str]) -> list[str]:
+    """Starttermine der Startphase aus den Freitext-Zeilen aller Abschnitte.
+
+    Manche Anbieter listen die Starttermine im Abschnitt „Auffrischungsphase",
+    deshalb zählt nicht der Abschnitt, sondern die Zeile: Sie muss mit dem Datum
+    beginnen (Sätze wie „ruht seit 15.12.2025" fallen damit weg). Von Zeiträumen
+    zählt nur der Beginn; ausgebuchte Termine und solche unter einer Überschrift
+    zur Auffrischung werden übergangen.
+    """
     dates = set()
-    for m in DATE_RE.finditer(txt):
+    refresher = False
+    for line in lines:
+        if re.search(r"termine", line, re.I) and not re.search(r"\d{1,2}\.\d{1,2}\.", line):
+            refresher = bool(re.search(r"auffrisch|refresh", line, re.I))
+        m = TERMIN_RE.match(line)
+        if not m or refresher or BELEGT_RE.search(line):
+            continue
+        day, month, year, end_month, end_year = m.groups()
+        if not year:
+            if not end_year:
+                continue
+            # Zeitraum über den Jahreswechsel: Beginn liegt im Vorjahr
+            year = int(end_year) - (int(month) > int(end_month))
         try:
-            dates.add(date(int(m.group(3)), int(m.group(2)), int(m.group(1))).isoformat())
+            dates.add(date(int(year), int(month), int(day)).isoformat())
         except ValueError:
             pass
     return sorted(dates)
@@ -255,6 +284,10 @@ def _in_ring(x: float, y: float, ring: list) -> bool:
 def load_states() -> list[tuple[str, list]]:
     data = json.loads(STATES_PATH.read_text())
     return [(st["name"], st["polygons"]) for st in data["states"]]
+
+
+def state_of_plz(ranges: list, plz: str) -> str:
+    return next((name for lo, hi, name in ranges if plz and lo <= plz <= hi), "")
 
 
 def state_of(states: list, lat: float, lon: float) -> str:
@@ -278,9 +311,11 @@ def main() -> None:
 
     # vorheriger Stand – Rückfall, falls eine Detailseite nicht lädt
     prev: dict[str, dict] = {}
+    prev_combos: Counter = Counter()  # (Phase, Art) -> Anzahl Angebote
     if OUTPUT_PATH.exists():
         for o in json.loads(OUTPUT_PATH.read_text()).get("offers", []):
-            prev[o["id"]] = {"phasen": o.get("details", {}),
+            prev_combos.update((p, a) for p in o["phasen"] for a in o["arten"])
+            prev[o["id"]] = {"phasen": o.get("details", {}), "termine": o.get("termine", []),
                              **{k: o[k] for k in ("tel", "mail", "web") if o.get(k)}}
 
     def search(job: tuple) -> tuple[tuple, list[dict]]:
@@ -300,6 +335,10 @@ def main() -> None:
                 plaetze.update((o["id"], o["plaetze"]) for o in results)
                 continue
             print(f"  Suche {RV_LABEL[phase]} / {ARTS[art]}: {len(results)}")
+            before = prev_combos[PHASES[phase], ARTS[art]]
+            if before >= 10 and len(results) < 0.5 * before:
+                sys.exit(f"{RV_LABEL[phase]} / {ARTS[art]}: nur {len(results)} statt bisher "
+                         f"{before} Angebote – Abbruch, alte Daten bleiben.")
             for o in results:
                 cur = offers.setdefault(o["id"], {**o, "phasen": set(), "arten": set()})
                 cur["phasen"].add(PHASES[phase])
@@ -314,31 +353,50 @@ def main() -> None:
         sys.exit(f"Nur {len(offers)} Angebote gefunden (vorher {len(prev)}) – "
                  "Umkreis begrenzt oder Seitenstruktur geändert? Abbruch, alte Daten bleiben.")
 
+    no_places = sum(not o["plaetze"] for o in offers.values())
+    if no_places > 0.2 * len(offers):
+        sys.exit(f"Bei {no_places} Angeboten fehlen die freien Plätze – Ergebnisliste "
+                 "geändert? Abbruch, alte Daten bleiben.")
+
     print(f"Detailseiten für {len(offers)} Angebote …")
     errors = []
 
+    max_errors = len(offers) // 10
+
     def load_detail(oid: str) -> tuple[str, dict]:
+        if len(errors) > max_errors:  # Lauf ist ohnehin verloren – schnell enden
+            return oid, {"phasen": {}}
         try:
-            return oid, parse_detail(get(DETAIL_URL, {"angebotId": oid}).text)
+            det = parse_detail(get(DETAIL_URL, {"angebotId": oid}).text)
+            if det["phasen"]:
+                return oid, det
+            reason = "keine Angaben auf der Detailseite"
         except requests.RequestException as exc:
-            print(f"  {oid}: {exc}", file=sys.stderr)
-            errors.append(oid)
-            return oid, prev.get(oid, {"phasen": {}})
+            reason = str(exc)
+        print(f"  {oid}: {reason}", file=sys.stderr)
+        errors.append(oid)
+        return oid, prev.get(oid, {"phasen": {}})
 
     with ThreadPoolExecutor(max_workers=DETAIL_WORKERS) as pool:
         for i, (oid, det) in enumerate(pool.map(load_detail, sorted(offers)), 1):
             offers[oid]["detail"] = det
             if i % 400 == 0:
                 print(f"  {i}/{len(offers)} ({time.time() - t0:.0f} s)")
+    if len(errors) > max_errors:
+        sys.exit(f"Über {max_errors} Detailseiten fehlerhaft – rv-fit.de gestört oder "
+                 "Seitenstruktur geändert? Abbruch, alte Daten bleiben.")
     if errors:
         print(f"  {len(errors)} Detailseiten fehlgeschlagen – vorige Details übernommen")
 
     states = load_states()
+    plz_ranges = json.loads(PLZ_PATH.read_text())["ranges"]
 
     out = []
     for oid, o in sorted(offers.items(), key=lambda kv: (kv[1]["name"], kv[0])):
         det = o["detail"]
-        state = state_of(states, float(o["lat"]), float(o["lon"])) if o["lat"] and o["lon"] else ""
+        state = state_of_plz(plz_ranges, o["plz"])
+        if not state and o["lat"] and o["lon"]:
+            state = state_of(states, float(o["lat"]), float(o["lon"]))
         item = {
             "id": oid,
             "name": o["name"],
@@ -353,18 +411,22 @@ def main() -> None:
             "arten": sorted(o["arten"]),
             "plaetze": o["plaetze"],
             "details": det.get("phasen", {}),
-            "termine": extract_dates(det.get("phasen", {})),
+            # die Termine gelten für die Startphase
+            "termine": det.get("termine", []) if "start" in o["phasen"] else [],
         }
         for k in ("tel", "mail", "web"):
             if det.get(k) or (k == "tel" and o.get("tel")):
                 item[k] = det.get(k) or o["tel"]
         out.append(item)
 
-    OUTPUT_PATH.write_text(json.dumps({
+    # erst vollständig schreiben, dann ersetzen (Workflow hat ein Zeitlimit)
+    tmp = OUTPUT_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps({
         "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "source": f"{BASE}/DE/trainingsorte/trainingsorte_facetten_node",
         "offers": out,
     }, ensure_ascii=False, separators=(",", ":")))
+    tmp.replace(OUTPUT_PATH)
     print(f"{len(out)} RV-Fit-Angebote → {OUTPUT_PATH.relative_to(ROOT)} ({time.time() - t0:.0f} s)")
 
 
