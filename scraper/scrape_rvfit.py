@@ -80,11 +80,15 @@ COMBOS = [("2", "5"), ("2", "6"), ("2", "7"), ("3", "4"), ("3", "6")]
 
 STATE_TO_REGION = {"Rheinland-Pfalz": "rlp"}
 
-# Starttermin am Zeilenanfang: "05.01.2026", "Gruppe 2027.01: 14.01.2027 - …",
-# "12.01. - 16.01.2027" (Jahr dann aus dem Enddatum)
+# Starttermin am Zeilenanfang: "05.01.2026", "Mo, 05.01.26", "ab 05.01.2026",
+# "Gruppe 2027.01: 14.01.2027 - …", "12.01. - 16.01.2027" und "12. - 16.01.2027"
+# (Monat/Jahr dann aus dem Enddatum)
+_JAHR = r"(?:\s*(20\d{2})|(\d{2})(?!\.?\d|:))"
+_TAG = r"(?:(?:Mo|Di|Mi|Do|Fr|Sa|So)[a-z]*\.?,?\s*)?"
 TERMIN_RE = re.compile(
-    r"^(?:Gruppe[^:]*:\s*|[*•-]\s*)?(\d{1,2})\.(\d{1,2})\.\s*(20\d{2})?"
-    r"(?:\s*(?:-|–|bis)\s*\d{1,2}\.(\d{1,2})\.\s*(20\d{2}))?")
+    r"^(?:Gruppe[^:]*:\s*|[*•-]\s*)?" + _TAG + r"(?:(?:ab|vom)\s+)?" + _TAG
+    + r"(\d{1,2})\.(?:(\d{1,2})\." + _JAHR + r"?)?"
+    + r"(?:\s*(?:-|–|bis)\s*" + _TAG + r"\d{1,2}\.(\d{1,2})\." + _JAHR + r")?")
 BELEGT_RE = re.compile(r"voll belegt|ausgebucht|keine freien", re.I)
 ID_RE = re.compile(r"angebotId=(\d+)")
 
@@ -209,7 +213,7 @@ def parse_detail(html: str) -> dict:
                 lines = [clean(l) for l in txt.split("\n") if clean(l)]
                 current["text"].extend(lines)
         # aus dem vollen Text, bevor die Hinweise gekürzt werden
-        d["termine"] = extract_dates([l for ph in d["phasen"].values() for l in ph["text"]])
+        d["termine"], d["ausgebucht"] = extract_dates({k: ph["text"] for k, ph in d["phasen"].items()})
         for key, ph in d["phasen"].items():
             info = {}
             rest = []
@@ -231,43 +235,64 @@ def parse_detail(html: str) -> dict:
     for a in content.select("a.ContactData"):
         href = a.get("href", "")
         if href.startswith("mailto:") and "mail" not in d:
-            d["mail"] = href[7:]
+            if mail := clean_mail(href[7:]):
+                d["mail"] = mail
         elif "external" in (a.get("class") or []) and "web" not in d:
-            d["web"] = href
+            if web := clean_web(href):
+                d["web"] = web
     tel = content.select_one(".c-contact__number a")
     if tel:
         d["tel"] = clean(tel.get_text().replace("Telefon:", ""))
     return d
 
 
-def extract_dates(lines: list[str]) -> list[str]:
-    """Starttermine der Startphase aus den Freitext-Zeilen aller Abschnitte.
+def extract_dates(sections: dict[str, list[str]]) -> tuple[list[str], list[str]]:
+    """Starttermine der Startphase aus den Freitext-Zeilen: (buchbar, ausgebucht).
 
-    Manche Anbieter listen die Starttermine im Abschnitt „Auffrischungsphase",
-    deshalb zählt nicht der Abschnitt, sondern die Zeile: Sie muss mit dem Datum
-    beginnen (Sätze wie „ruht seit 15.12.2025" fallen damit weg). Von Zeiträumen
-    zählt nur der Beginn; ausgebuchte Termine und solche unter einer Überschrift
-    zur Auffrischung werden übergangen.
+    Eine Zeile zählt nur, wenn sie mit dem Datum beginnt (Sätze wie „ruht seit
+    15.12.2025" fallen damit weg); von Zeiträumen zählt der Beginn. Im Abschnitt
+    „start" gelten alle Termine, außer unter einer Überschrift zur Auffrischung.
+    Manche Anbieter listen die Starttermine in einem anderen Abschnitt – dort
+    zählen sie nur unter einer Überschrift wie „Start-Termine:".
     """
-    dates = set()
-    refresher = False
-    for line in lines:
-        if re.search(r"termine", line, re.I) and not re.search(r"\d{1,2}\.\d{1,2}\.", line):
-            refresher = bool(re.search(r"auffrisch|refresh", line, re.I))
-        m = TERMIN_RE.match(line)
-        if not m or refresher or BELEGT_RE.search(line):
-            continue
-        day, month, year, end_month, end_year = m.groups()
-        if not year:
-            if not end_year:
+    free, full = set(), set()
+    for section, lines in sections.items():
+        active = section == "start"
+        for line in lines:
+            m = TERMIN_RE.match(line)
+            if not m:
+                if re.search(r"termine", line, re.I) and (line.endswith(":") or len(line) <= 40):
+                    active = (not re.search(r"auffrisch|refresh", line, re.I) if section == "start"
+                              else bool(re.search(r"\bstart", line, re.I)))
                 continue
+            day, month, y4, y2, end_month, end_y4, end_y2 = m.groups()
+            year = y4 or (y2 and f"20{y2}")
+            end_year = end_y4 or (end_y2 and f"20{end_y2}")
+            if not active or not (year or end_year):
+                continue
+            month = month or end_month
             # Zeitraum über den Jahreswechsel: Beginn liegt im Vorjahr
-            year = int(end_year) - (int(month) > int(end_month))
-        try:
-            dates.add(date(int(year), int(month), int(day)).isoformat())
-        except ValueError:
-            pass
-    return sorted(dates)
+            year = int(year) if year else int(end_year) - (int(month) > int(end_month))
+            try:
+                day_iso = date(year, int(month), int(day)).isoformat()
+            except ValueError:
+                continue
+            (full if BELEGT_RE.search(line) else free).add(day_iso)
+    return sorted(free), sorted(full - free)
+
+
+def clean_mail(mail: str) -> str:
+    """Erste Adresse im Feld; leer, wenn keine enthalten ist (z. B. nur „.")."""
+    m = re.search(r"[^\s@,;/]+@[^\s@,;/]+\.[^\s@,;/.]{2,}", mail)
+    return m.group() if m else ""
+
+
+def clean_web(url: str) -> str:
+    """Nur http(s); fehlt das Schema („www.…"), wird https:// ergänzt."""
+    url = url.strip()
+    if re.match(r"https?://", url, re.I):
+        return url
+    return f"https://{url}" if re.match(r"[\w-]+(\.[\w-]+)+(/|:\d|$)", url) else ""
 
 
 def _in_ring(x: float, y: float, ring: list) -> bool:
@@ -316,6 +341,7 @@ def main() -> None:
         for o in json.loads(OUTPUT_PATH.read_text()).get("offers", []):
             prev_combos.update((p, a) for p in o["phasen"] for a in o["arten"])
             prev[o["id"]] = {"phasen": o.get("details", {}), "termine": o.get("termine", []),
+                             "ausgebucht": o.get("ausgebucht", []),
                              **{k: o[k] for k in ("tel", "mail", "web") if o.get(k)}}
 
     def search(job: tuple) -> tuple[tuple, list[dict]]:
@@ -328,6 +354,7 @@ def main() -> None:
 
     offers: dict[str, dict] = {}
     plaetze: dict[str, str] = {}
+    map_ids: dict[tuple, list[str]] = {}
     jobs = [(ph, art, as_map) for ph, art in COMBOS for as_map in (True, False)]
     with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
         for (phase, art, as_map), results in pool.map(search, jobs):
@@ -339,6 +366,7 @@ def main() -> None:
             if before >= 10 and len(results) < 0.5 * before:
                 sys.exit(f"{RV_LABEL[phase]} / {ARTS[art]}: nur {len(results)} statt bisher "
                          f"{before} Angebote – Abbruch, alte Daten bleiben.")
+            map_ids[phase, art] = [o["id"] for o in results]
             for o in results:
                 cur = offers.setdefault(o["id"], {**o, "phasen": set(), "arten": set()})
                 cur["phasen"].add(PHASES[phase])
@@ -353,10 +381,12 @@ def main() -> None:
         sys.exit(f"Nur {len(offers)} Angebote gefunden (vorher {len(prev)}) – "
                  "Umkreis begrenzt oder Seitenstruktur geändert? Abbruch, alte Daten bleiben.")
 
-    no_places = sum(not o["plaetze"] for o in offers.values())
-    if no_places > 0.2 * len(offers):
-        sys.exit(f"Bei {no_places} Angeboten fehlen die freien Plätze – Ergebnisliste "
-                 "geändert? Abbruch, alte Daten bleiben.")
+    # je Kombination, sonst fiele der Ausfall einer kleinen Kategorie nicht auf
+    for (phase, art), ids in map_ids.items():
+        missing = sum(not plaetze.get(oid) for oid in ids)
+        if len(ids) >= 10 and missing > 0.2 * len(ids):
+            sys.exit(f"{RV_LABEL[phase]} / {ARTS[art]}: bei {missing} von {len(ids)} Angeboten fehlen "
+                     "die freien Plätze – Ergebnisliste geändert? Abbruch, alte Daten bleiben.")
 
     print(f"Detailseiten für {len(offers)} Angebote …")
     errors = []
@@ -413,6 +443,7 @@ def main() -> None:
             "details": det.get("phasen", {}),
             # die Termine gelten für die Startphase
             "termine": det.get("termine", []) if "start" in o["phasen"] else [],
+            "ausgebucht": det.get("ausgebucht", []) if "start" in o["phasen"] else [],
         }
         for k in ("tel", "mail", "web"):
             if det.get(k) or (k == "tel" and o.get("tel")):
