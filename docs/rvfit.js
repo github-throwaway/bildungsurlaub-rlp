@@ -11,6 +11,7 @@ let rvBase = [];            // Basis der Entdecken-Ansicht (ohne Auswahl + Merkl
 let rvFiltered = [];        // aktuell gefilterte RV-Fit-Angebote
 let rvCluster = null;       // eigener Cluster-Layer (eigene Farbe)
 let rvLegend = null;
+let rvFrom = "";            // ab diesem Datum zählen Termine (heute bzw. „Von"-Filter)
 
 const RV_ART = {
   ambulant: "Ambulant",
@@ -40,16 +41,29 @@ function rvSetSource(v) {
     b.setAttribute("aria-checked", on);
   }
 }
-const rvHasPlaces = (o) => !/keine/i.test(o.plaetze || "");
+// ohne Angabe gilt ein Angebot nicht als frei
+const rvHasPlaces = (o) => !!o.plaetze && !/keine/i.test(o.plaetze);
+
+// Kontaktdaten aus der Quelle: Webadresse nur mit http(s) (fehlendes Schema
+// ergänzen), E-Mail die erste gültige Adresse (manche tragen nur „." ein)
+function rvCleanWeb(url) {
+  const u = (url || "").trim();
+  if (/^https?:\/\//i.test(u)) return u;
+  return /^[\w-]+(\.[\w-]+)+(\/|:\d|$)/.test(u) ? `https://${u}` : "";
+}
+const rvCleanMail = (m) => (m || "").match(/[^\s@,;/]+@[^\s@,;/]+\.[^\s@,;/.]{2,}/)?.[0] || "";
 
 async function rvEnsureLoaded() {
   if (RV) return RV;
-  rvLoading ??= fetch("data/rvfit.json")
+  // Zeitlimit, damit ein hängender Abruf als Fehler gemeldet wird
+  rvLoading ??= fetch("data/rvfit.json", { signal: AbortSignal.timeout?.(45000) })
     .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
     .then((data) => {
       RV = data;
       for (const o of RV.offers) {
         o.isRv = true;
+        o.web = rvCleanWeb(o.web);
+        o.mail = rvCleanMail(o.mail);
         // Detailseiten beschreiben immer alle Phasen – nur zählen, was angeboten wird
         o.startTage = o.phasen.includes("start") && o.details?.start?.einheit === "Tage" ? o.details.start.dauer : null;
       }
@@ -97,6 +111,10 @@ function rvMatches(o, s, r, bounds) {
   if (s.region && o.region !== s.region) return false;
   if (s.land && s.land !== "Deutschland") return false;
   if (s.org && !r.only) return false; // Veranstalter-Filter bezieht sich auf Bildungsurlaub
+  // Zeitraum: nur für Angebote mit festen Terminen; bei „nur RV Fit" sind die
+  // Datumsfelder ausgeblendet und gelten deshalb nicht
+  if (!r.only && (o.termine || []).some((d) => d >= todayISO())
+      && !o.termine.some((d) => d >= rvFrom && (!s.bis || d <= s.bis))) return false;
   if (s.tmin != null) {
     if (o.startTage == null || o.startTage < s.tmin || o.startTage > s.tmax) return false;
   }
@@ -115,7 +133,7 @@ function rvMatches(o, s, r, bounds) {
 function rvSelMatch(o) {
   if (!sel) return true;
   if (sel.type !== "rv") return false; // Bildungsurlaub-Thema gewählt
-  return (!sel.art || o.arten.includes(sel.art)) && (!sel.land || o.bundesland === sel.land);
+  return (!sel.art || o.arten.includes(sel.art)) && (!sel.land || (o.bundesland || "Sonstige") === sel.land);
 }
 
 function rvMakeSel(art, land) {
@@ -162,6 +180,8 @@ function rvTreeGroup() {
 
 function rvApply(s, bounds) {
   const r = rvGetState();
+  const today = todayISO();
+  rvFrom = !r.only && s.von > today ? s.von : today;
   document.body.classList.toggle("rv-on", r.on);
   document.body.classList.toggle("rv-only", r.only);
   $("#rv-src").hidden = !r.on;
@@ -173,7 +193,8 @@ function rvApply(s, bounds) {
   return r;
 }
 
-const rvHasDate = (o, today) => (o.termine || []).some((d) => d >= today);
+const rvNextDates = (o) => (o.termine || []).filter((d) => d >= rvFrom);
+const rvHasDate = (o) => rvNextDates(o).length > 0;
 
 // Angebote ohne Termin gleichmäßig zwischen die Veranstaltungen verteilen –
 // sonst stünden sie bei „Datum" alle vor oder alle hinter dem Bildungsurlaub
@@ -190,10 +211,11 @@ function rvInterleave(dated, undated) {
 }
 
 // Sortierschlüssel passend zu den Sortierungen der Liste.
-// RV Fit hat (meist) keine festen Termine: laufend buchbar → wie „heute".
-function rvDateKey(o, today) {
-  const next = (o.termine || []).find((d) => d >= today);
-  return `0${next || today}`;
+// Angebote ohne festen Termin (die meisten) kommen hinter denen mit Termin;
+// bei „Beides" verteilt rvInterleave sie über die Liste.
+function rvDateKey(o) {
+  const next = rvNextDates(o)[0];
+  return next ? `0${next}` : "2";
 }
 
 function rvSyncURL(p) {
@@ -224,18 +246,21 @@ function rvReset() {
 }
 
 function rvLoadFailed(err) {
+  if (!rvIsOn()) return; // inzwischen abgewählt oder schon gemeldet
   rvSetSource("bu");
   rvDropForeignSel();
   alert(`RV-Fit-Daten konnten nicht geladen werden: ${err}`);
 }
 
+async function rvLoad() {
+  document.body.classList.add("rv-loading");
+  try { await rvEnsureLoaded(); } catch (err) { rvLoadFailed(err); }
+  document.body.classList.remove("rv-loading");
+}
+
 async function rvChangeSource(src) {
   rvSetSource(src);
-  if (rvIsOn()) {
-    document.body.classList.add("rv-loading");
-    try { await rvEnsureLoaded(); } catch (err) { rvLoadFailed(err); }
-    document.body.classList.remove("rv-loading");
-  }
+  if (rvIsOn()) await rvLoad();
   // Auswahl, Panel und Drill-Pfad gehören zum Themenbaum der alten Quelle
   rvDropForeignSel();
   hidePanel();
@@ -294,11 +319,23 @@ function rvPhaseBadge(o, key) {
   return `<span class="badge badge--rvphase">${RV_PHASE[key]}${parts.length ? " · " + esc(parts.join(" · ")) : ""}</span>`;
 }
 
+// Termin-Badge; „laufend buchbar" nur, wenn der Anbieter gar keine Termine nennt
+function rvDateBadge(o) {
+  const next = rvNextDates(o).slice(0, 4);
+  if (next.length) return `<span class="badge badge--datum">📅 ${next.map(fmtDate).join(", ")}</span>`;
+  const full = o.ausgebucht || [];
+  if (full.some((d) => d >= todayISO())) {
+    return `<span class="badge badge--plaetze badge--plaetze-none" title="Alle veröffentlichten Termine sind belegt – Warteliste oder neue Termine beim Anbieter erfragen">📅 Termine ausgebucht</span>`;
+  }
+  if (full.length || o.termine?.length) {
+    return `<span class="badge badge--rvlaufend" title="Die veröffentlichten Termine sind vorbei – neue Termine beim Anbieter erfragen">📅 neue Termine erfragen</span>`;
+  }
+  return `<span class="badge badge--rvlaufend" title="Keine festen Termine veröffentlicht – Termine direkt beim Anbieter erfragen">🔄 laufend buchbar</span>`;
+}
+
 function rvCardHTML(o) {
   const id = rvId(o);
   const faved = FAVS.has(id);
-  const today = todayISO();
-  const next = (o.termine || []).filter((d) => d >= today).slice(0, 4);
   const hints = Object.entries(o.details || {})
     .filter(([, d]) => d.hinweis)
     .map(([k, d]) => `<p><strong>${RV_PHASE[k] || esc(k)}:</strong><br>${esc(d.hinweis).replace(/\n/g, "<br>")}</p>`)
@@ -321,7 +358,7 @@ function rvCardHTML(o) {
       ${o.arten.map((a) => `<span class="badge badge--rvart">${RV_ART_ICON[a] || ""} ${RV_ART[a] || esc(a)}</span>`).join("")}
       ${o.phasen.map((p) => rvPhaseBadge(o, p)).join("")}
       ${o.plaetze ? `<span class="badge badge--plaetze badge--plaetze-${freeCls}">${esc(o.plaetze)}</span>` : ""}
-      ${next.length ? `<span class="badge badge--datum">📅 ${next.map(fmtDate).join(", ")}</span>` : `<span class="badge badge--rvlaufend" title="Keine festen Termine veröffentlicht – Termine direkt beim Anbieter erfragen">🔄 laufend buchbar</span>`}
+      ${rvDateBadge(o)}
     </div>
     ${hints ? `<details class="rv-hints"><summary>Hinweise des Anbieters</summary>${hints}</details>` : ""}
     <div class="org">

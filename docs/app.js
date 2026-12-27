@@ -51,13 +51,14 @@ async function init() {
   rvInitMap();
   buildFilterOptions();
   restoreFromURL();
-  if (rvIsOn()) await rvEnsureLoaded().catch(rvLoadFailed);
   bindEvents();
   rvBindEvents();
   bindVizSwitcher();
   updateFavCount();
   switchView(new URLSearchParams(location.search).get("view") || "mm");
   applyFilters();
+  // RV Fit erst danach laden, damit die Seite sofort bedienbar ist
+  if (rvIsOn()) { await rvLoad(); applyFilters(); }
 }
 
 function initMap() {
@@ -188,6 +189,12 @@ function restoreFromURL() {
   if (p.get("fav")) onlyFavs = true;
   if (p.get("ort")) usePlace(p.get("ort"));
   rvRestoreFromURL(p);
+  if (onlyFavs) {
+    // Lesezeichen der Merkliste: auch später Gemerktes der anderen Quelle zeigen
+    const src = rvSource(), back = p.get("favsrc");
+    if (["bu", "rv"].includes(back)) favPrevSource = back;
+    if (rvSourceForFavs() !== src) { favPrevSource = src; rvSetSource("all"); }
+  }
   const region = p.get("region") || "";
   for (const chip of document.querySelectorAll("#f-region .chip")) {
     chip.classList.toggle("active", chip.dataset.value === region);
@@ -225,6 +232,7 @@ function syncURL(s) {
   if (!s.typ) p.set("typ", "0");
   if (s.sort !== "start") p.set("sort", s.sort);
   if (onlyFavs) p.set("fav", "1");
+  if (onlyFavs && favPrevSource) p.set("favsrc", favPrevSource);
   if (placeFilter) p.set("ort", placeFilter);
   if (sel) {
     if (sel.type === "group") p.set("grp", sel.gid);
@@ -241,9 +249,15 @@ function syncURL(s) {
 /* ---------- Filtern + Sortieren ---------- */
 
 function usePlace(key) {
-  placeFilter = key;
-  const at = key ? key.indexOf("@") : -1;
-  placeAnchor = !key ? null : at < 0 ? DATA.places[key] || null : key.slice(at + 1).split(",").map(Number);
+  const [name, at] = (key || "").split("@");
+  placeFilter = key || null;
+  placeAnchor = DATA.places[name] || null;
+  if (at === undefined) return;
+  // Koordinaten können in einem abgeschnittenen Link fehlen -> nur nach Name filtern
+  const coords = at.split(",").map(parseFloat);
+  const ok = coords.length === 2 && coords.every(Number.isFinite);
+  placeAnchor = ok ? coords : null;
+  if (!ok) placeFilter = name || null;
 }
 
 // Gleicher Name und Land, und – soweit Koordinaten bekannt – höchstens 40 km
@@ -333,7 +347,7 @@ function applyFilters() {
   // Events zu einer Liste zusammenführen
   const r = rvApply(s, bounds);
   const rvCmp = {
-    start: (a, b) => rvDateKey(a, today).localeCompare(rvDateKey(b, today)) || a.name.localeCompare(b.name, "de"),
+    start: (a, b) => rvDateKey(a).localeCompare(rvDateKey(b)) || a.name.localeCompare(b.name, "de"),
     tage: (a, b) => (b.startTage || 0) - (a.startTage || 0),
     ort: (a, b) => a.ort.localeCompare(b.ort, "de"),
     title: (a, b) => a.name.localeCompare(b.name, "de"),
@@ -342,7 +356,7 @@ function applyFilters() {
   const buList = r.on && r.only ? [] : filtered;
   // Bei „Datum" nur RV-Fit-Angebote mit Termin einsortieren, den Rest verteilen
   const byDate = s.sort === "start";
-  const rvSorted = byDate ? rvFiltered.filter((o) => rvHasDate(o, today)) : rvFiltered;
+  const rvSorted = byDate ? rvFiltered.filter(rvHasDate) : rvFiltered;
   if (!rvFiltered.length) listItems = buList;
   else {
     // sortiert zusammenführen (beide Teillisten sind bereits sortiert)
@@ -350,7 +364,7 @@ function applyFilters() {
       start: (e) => dateKey(e), tage: (e) => -(e.tage || 0), ort: (e) => e.ort, title: (e) => e.title,
     }[s.sort];
     const keyRV = {
-      start: (o) => rvDateKey(o, today), tage: (o) => -(o.startTage || 0), ort: (o) => o.ort, title: (o) => o.name,
+      start: rvDateKey, tage: (o) => -(o.startTage || 0), ort: (o) => o.ort, title: (o) => o.name,
     }[s.sort];
     const less = (a, b) => (typeof a === "number" ? a <= b : a.localeCompare(b, "de") <= 0);
     listItems = [];
@@ -359,10 +373,14 @@ function applyFilters() {
       if (j >= buList.length || (i < rvSorted.length && less(keyRV(rvSorted[i]), keyBU(buList[j])))) listItems.push(rvSorted[i++]);
       else listItems.push(buList[j++]);
     }
-    if (byDate) listItems = rvInterleave(listItems, rvFiltered.filter((o) => !rvHasDate(o, today)));
+    if (byDate) {
+      const undated = rvFiltered.filter((o) => !rvHasDate(o));
+      listItems = buList.length ? rvInterleave(listItems, undated) : listItems.concat(undated);
+    }
   }
 
-  $("#count").textContent = !r.on ? `${filtered.length} Treffer`
+  $("#count").textContent = r.on && !RV ? (r.only ? "RV Fit lädt …" : `${buList.length} Treffer · RV Fit lädt …`)
+    : !r.on ? `${filtered.length} Treffer`
     : r.only ? `${rvFiltered.length} RV Fit`
     : `${buList.length} Treffer · ${rvFiltered.length} RV Fit`;
   $("#f-fav").classList.toggle("active", onlyFavs);
@@ -467,7 +485,8 @@ function renderList(reset) {
   const list = $("#list");
   if (reset) { list.innerHTML = ""; shown = 0; }
   if (!listItems.length) {
-    list.innerHTML = '<div class="empty">Keine Veranstaltungen gefunden.<br>Filter lockern oder zurücksetzen.</div>';
+    list.innerHTML = rvIsOn() && !RV ? '<div class="empty">RV Fit wird geladen …</div>'
+      : '<div class="empty">Keine Veranstaltungen gefunden.<br>Filter lockern oder zurücksetzen.</div>';
     $("#more").hidden = true;
     return;
   }
@@ -555,7 +574,7 @@ function showPanel(d) {
   const icon = { cat: CAT_GROUPS[d.gid]?.icon || d.icon, group: d.icon, bucket: "🔎", rest: "📚" }[d.kind] || "📋";
   $("#mm-panel-title").textContent = `${icon} ${d.name} (${d.events.length})`;
   const today = todayISO();
-  const dateKey = (e) => e.isRv ? rvDateKey(e, today) : ((e.start || "") >= today ? `0${e.start}` : `1${e.typ_bis || "9999"}`);
+  const dateKey = (e) => e.isRv ? rvDateKey(e) : ((e.start || "") >= today ? `0${e.start}` : `1${e.typ_bis || "9999"}`);
   const evs = [...d.events].sort((a, b) => dateKey(a).localeCompare(dateKey(b)));
   const max = 50;
   let html = evs.slice(0, max).map((e) => (e.isRv ? rvCardHTML(e) : cardHTML(e, DATA.events.indexOf(e)))).join("");
@@ -680,7 +699,11 @@ function bindEvents() {
     sel = null;
     onlyFavs = false;
     usePlace(null);
-    applyFilters();
+    // Merkliste hatte die Quelle nur vorübergehend umgestellt
+    const back = favPrevSource;
+    favPrevSource = null;
+    if (back && back !== rvSource()) rvChangeSource(back);
+    else applyFilters();
   });
 
   $("#active-cat").addEventListener("click", clearSel);
